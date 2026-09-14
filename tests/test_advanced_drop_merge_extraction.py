@@ -62,6 +62,20 @@ def make_plan(droplets, active_ids):
     )
 
 
+class IsometricSplitValidationRegressionTests(unittest.TestCase):
+    def test_mcp_validation_rejects_empty_isometric_result(self):
+        validation = DropLogicMCPRuntime._validate_planning_primitive_result(
+            object(),
+            "isometric_split",
+            [],
+            {"planning_success": True, "targets_reached": {"8": True}},
+        )
+
+        self.assertFalse(validation["ok"])
+        self.assertEqual(validation["reason"], "isometric_split_created_no_children")
+        self.assertIn("rolled back", validation["message"])
+
+
 class MergeRegressionTests(unittest.TestCase):
     def make_run_droplets(self):
         reservoir_shape = {(row, col) for row in range(6) for col in range(6)}

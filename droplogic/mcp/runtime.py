@@ -5405,6 +5405,27 @@ class DropLogicMCPRuntime:
                 "planning_success": planning_success,
             }
 
+        if method == "isometric_split" and not result:
+            return {
+                "ok": False,
+                "reason": "isometric_split_created_no_children",
+                "message": (
+                    "AdvancedDrop isometric_split created no child droplets. "
+                    "The source footprint is not recursively bisectable along "
+                    "the requested axis, or the requested steps describe no "
+                    "valid split. The attempted plan has been rolled back; do "
+                    "not execute it or retry an equivalent step encoding."
+                ),
+                "recommended_action": (
+                    "Use a recursively bisectable rectangular source and one "
+                    "non-zero axis-aligned displacement per split step. For "
+                    "non-symmetric mixing use plan_mix(mode='2d_loop')."
+                ),
+                "failed_target_ids": failed_targets,
+                "reached_target_ids": reached_targets,
+                "planning_success": planning_success,
+            }
+
         return {
             "ok": True,
             "reason": "primitive_plan_valid",
