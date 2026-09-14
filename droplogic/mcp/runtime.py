@@ -5100,6 +5100,8 @@ class DropLogicMCPRuntime:
                 )
                 if split_metadata:
                     response["isometric_split"] = self.to_jsonable(split_metadata)
+                    if split_metadata.get("forced") and split_metadata.get("warning"):
+                        response["warning"] = split_metadata["warning"]
             if method == "move":
                 move_validation = self._validate_move_result(
                     droplets_summary,

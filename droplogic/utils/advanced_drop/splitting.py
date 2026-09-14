@@ -326,6 +326,15 @@ def isometric_split(
             "forced_dimensions": forced_dimensions,
             "forced_origin": list(forced_origin),
             "reshape_reason": failure_reason,
+            "warning": (
+                "force_isometric reshaped the source footprint before splitting. "
+                f"Original {original_geometry['height']}x{original_geometry['width']} "
+                f"({original_geometry['electrode_count']} electrodes) -> "
+                f"{forced_dimensions['height']}x{forced_dimensions['width']} "
+                f"({forced_dimensions['electrode_count']} electrodes). "
+                "The electrode count was preserved; inspect the forced geometry "
+                "and surrounding vital space before executing."
+            ),
         })
 
     if metadata_out is not None:

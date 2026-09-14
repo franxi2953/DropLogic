@@ -127,6 +127,9 @@ class IsometricSplitValidationRegressionTests(unittest.TestCase):
         self.assertEqual(metadata["expected_child_count"], 2)
         self.assertEqual(metadata["actual_final_child_count"], 2)
         self.assertEqual(len(metadata["final_child_ids"]), 2)
+        self.assertIn("reshaped the source footprint", metadata["warning"])
+        self.assertIn("Original 3x3", metadata["warning"])
+        self.assertIn("-> 2x4", metadata["warning"])
         self.assertEqual(len([item for item in updated if item.id != 8]), 2)
 
     def test_force_isometric_uses_4x2_for_vertical_eight_cell_split(self):
