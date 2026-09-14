@@ -97,7 +97,16 @@ def mix(droplets: List[Droplet],
     if mode == "split_recombine":
         logger.debug("Entering split mode")
         updated_droplets, new_plan = _mix_split_recombine(
-            active_droplets, target_droplet, cycles, split_area, new_plan, logger, original_droplet_ids
+            active_droplets,
+            target_droplet,
+            cycles,
+            split_area,
+            new_plan,
+            logger,
+            original_droplet_ids,
+            mixing_area_size=mixing_area_size,
+            base_matrix=base_matrix,
+            collision_droplets=droplets,
         )
     elif mode == "2d_loop":
         logger.debug("Entering 2D loop")
@@ -127,7 +136,12 @@ def mix(droplets: List[Droplet],
 
 
 def _mix_split_recombine(active_droplets: List[Droplet], target_droplet: Droplet, cycles: int,
-                        split_area: Optional[Set[Tuple[int, int]]], plan: DropletPlan, logger, original_droplet_ids: Set[int]) -> Tuple[List[Droplet], DropletPlan]:
+                        split_area: Optional[Set[Tuple[int, int]]], plan: DropletPlan, logger,
+                        original_droplet_ids: Set[int],
+                        mixing_area_size: Optional[int] = None,
+                        base_matrix: Optional[np.ndarray] = None,
+                        collision_droplets: Optional[List[Droplet]] = None,
+                        ) -> Tuple[List[Droplet], DropletPlan]:
     """Execute split-recombine mixing cycles."""
     current_droplets = active_droplets.copy()
     current_droplet_id = target_droplet.id
@@ -246,9 +260,11 @@ def _mix_split_recombine(active_droplets: List[Droplet], target_droplet: Droplet
                     current_droplets,
                     target_droplet,
                     cycles - cycle,
-                    None,
+                    mixing_area_size,
                     plan,
                     logger,
+                    base_matrix,
+                    collision_droplets=collision_droplets,
                 )
         else:
             logger.debug(f"Cannot split droplet {current_droplet_id}, switching to 2D loop for remaining cycles")
@@ -256,9 +272,11 @@ def _mix_split_recombine(active_droplets: List[Droplet], target_droplet: Droplet
                 current_droplets,
                 target_droplet,
                 cycles - cycle,
-                None,
+                mixing_area_size,
                 plan,
                 logger,
+                base_matrix,
+                collision_droplets=collision_droplets,
             )
 
     return current_droplets, plan
