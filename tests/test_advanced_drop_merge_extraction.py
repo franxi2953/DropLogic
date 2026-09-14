@@ -17,7 +17,7 @@ from droplogic.utils.advanced_drop.common import (
     get_droplet_positions,
 )
 from droplogic.utils.advanced_drop.merge import merge
-from droplogic.utils.advanced_drop.splitting import reservoir_extraction
+from droplogic.utils.advanced_drop.splitting import isometric_split, reservoir_extraction
 from droplogic.utils.advanced_drop.validation import (
     build_merge_product_shape,
     merge_failure_recommendation,
@@ -74,6 +74,100 @@ class IsometricSplitValidationRegressionTests(unittest.TestCase):
         self.assertFalse(validation["ok"])
         self.assertEqual(validation["reason"], "isometric_split_created_no_children")
         self.assertIn("rolled back", validation["message"])
+
+    def test_steps_are_relative_axis_aligned_generations(self):
+        droplet = make_droplet(8, (70, 58), {(0, 0), (0, 1), (1, 0), (1, 1)})
+
+        for invalid_steps in ([], [(0, 0)], [(2, 3)], [(70, 58), (70, 60)]):
+            with self.subTest(steps=invalid_steps):
+                with self.assertRaisesRegex(ValueError, "sequential relative"):
+                    isometric_split([copy.deepcopy(droplet)], MATRIX, 8, invalid_steps)
+
+    def test_non_bisectable_shape_suggests_exact_forced_retry(self):
+        pruned_3x3 = {
+            (row, col)
+            for row in range(3)
+            for col in range(3)
+            if (row, col) != (2, 2)
+        }
+        droplet = make_droplet(8, (70, 58), pruned_3x3)
+
+        with self.assertRaises(ValueError) as raised:
+            isometric_split([droplet], MATRIX, 8, [(0, 4)])
+
+        message = str(raised.exception)
+        self.assertIn("Current footprint=3x3", message)
+        self.assertIn("force_isometric", message)
+        self.assertIn("'steps': [[0, 4]]", message)
+        self.assertIn("vital space", message)
+
+    def test_force_isometric_uses_2x4_for_horizontal_eight_cell_split(self):
+        pruned_3x3 = {
+            (row, col)
+            for row in range(3)
+            for col in range(3)
+            if (row, col) != (2, 2)
+        }
+        droplet = make_droplet(8, (70, 58), pruned_3x3)
+        metadata = {}
+
+        updated, plan = isometric_split(
+            [droplet],
+            MATRIX,
+            8,
+            [(0, 4)],
+            force_isometric=True,
+            metadata_out=metadata,
+        )
+
+        self.assertTrue(plan.planning_success)
+        self.assertTrue(metadata["forced"])
+        self.assertEqual(metadata["forced_dimensions"]["height"], 2)
+        self.assertEqual(metadata["forced_dimensions"]["width"], 4)
+        self.assertEqual(metadata["expected_child_count"], 2)
+        self.assertEqual(metadata["actual_final_child_count"], 2)
+        self.assertEqual(len(metadata["final_child_ids"]), 2)
+        self.assertEqual(len([item for item in updated if item.id != 8]), 2)
+
+    def test_force_isometric_uses_4x2_for_vertical_eight_cell_split(self):
+        pruned_3x3 = {
+            (row, col)
+            for row in range(3)
+            for col in range(3)
+            if (row, col) != (2, 2)
+        }
+        metadata = {}
+
+        isometric_split(
+            [make_droplet(8, (70, 58), pruned_3x3)],
+            MATRIX,
+            8,
+            [(4, 0)],
+            force_isometric=True,
+            metadata_out=metadata,
+        )
+
+        self.assertEqual(metadata["forced_dimensions"]["height"], 4)
+        self.assertEqual(metadata["forced_dimensions"]["width"], 2)
+
+    def test_force_isometric_rejects_vital_space_collision(self):
+        pruned_3x3 = {
+            (row, col)
+            for row in range(3)
+            for col in range(3)
+            if (row, col) != (2, 2)
+        }
+        source = make_droplet(8, (70, 58), pruned_3x3, vital_space=2)
+        blocker = make_droplet(9, (70, 62), {(0, 0)}, vital_space=2)
+
+        with self.assertRaisesRegex(ValueError, r"conflicting_droplet_ids=\[9\]"):
+            isometric_split(
+                [source, blocker],
+                MATRIX,
+                8,
+                [(0, 4)],
+                force_isometric=True,
+            )
 
 
 class MergeRegressionTests(unittest.TestCase):

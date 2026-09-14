@@ -91,6 +91,11 @@ This is the pinned BoxMini operating guide entrypoint. It should be sent on ever
 - Do not automatically restart/reinitialize real hardware after a fault.
 - If MCP restarts and state is lost, reload only after physical state is safe, then reconstruct logical droplets from current physical/visual state.
 
+## Isometric Split Contract
+- `plan_isometric_split.steps` are sequential relative `[d_row, d_col]` vectors, not absolute child destinations. Every vector has exactly one non-zero component and adds one recursive generation, so N vectors create `2^N` final children. `steps=[[0, 4]]` is one horizontal split.
+- The source footprint must be recursively bisectable along the requested axes. On the verbose non-isometric error, retry with the returned arguments and `force_isometric=true` only when reshaping is acceptable. This preserves electrode count and uses the closest axis-appropriate rectangle (8 electrodes normally become `2x4` for horizontal or `4x2` for vertical splitting).
+- Forced reshaping, split/recombine, and split/recombine mixing need clear surrounding space and may fail because of matrix bounds/obstacles, another droplet, or either droplet's vital space. Move blockers/source and retry; use `plan_mix(mode="2d_loop")` for a non-symmetric droplet when reshaping is unsuitable. Never clear already valid products merely because a later split or mix fails.
+
 ## Detailed Guide Files
 - `agent-guide/01-mission-tool-boundaries.md`: MCP tool boundaries and unsafe/raw-tool limits.
 - `agent-guide/02-hardware-coordinates.md`: matrix, stage, camera, and coordinate assumptions.

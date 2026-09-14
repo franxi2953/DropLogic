@@ -4639,18 +4639,20 @@ class DropLogicMCPRuntime:
         droplet_id: int,
         steps: Iterable[Iterable[int]],
         simultaneous: bool = True,
+        force_isometric: bool = False,
         new_droplet_id: Optional[int] = None,
         event_id: Optional[str] = None,
         remove_duplicate_frames: bool = False,
         background: bool = False,
     ) -> Dict[str, Any]:
-        """Plan an isometric split; does not execute hardware."""
+        """Plan sequential symmetric bisections; does not execute hardware."""
         return self._plan_advanced_drop_primitive(
             "isometric_split",
             {
                 "droplet_id": int(droplet_id),
                 "steps": steps,
                 "simultaneous": bool(simultaneous),
+                "force_isometric": bool(force_isometric),
                 "new_droplet_id": new_droplet_id,
                 "event_id": event_id,
                 "remove_duplicate_frames": bool(remove_duplicate_frames),
@@ -4920,6 +4922,8 @@ class DropLogicMCPRuntime:
             "result_compact",
             "next_step",
             "move_validation",
+            "primitive_validation",
+            "isometric_split",
         ):
             if key in result:
                 compact[key] = self._summarize_state_value(result.get(key))
@@ -5088,6 +5092,14 @@ class DropLogicMCPRuntime:
                 "droplets": droplets_summary,
                 "plan": plan_summary,
             }
+            if method == "isometric_split":
+                split_metadata = getattr(
+                    advanced_drop,
+                    "last_isometric_split_metadata",
+                    None,
+                )
+                if split_metadata:
+                    response["isometric_split"] = self.to_jsonable(split_metadata)
             if method == "move":
                 move_validation = self._validate_move_result(
                     droplets_summary,
@@ -5418,7 +5430,8 @@ class DropLogicMCPRuntime:
                 ),
                 "recommended_action": (
                     "Use a recursively bisectable rectangular source and one "
-                    "non-zero axis-aligned displacement per split step. For "
+                    "non-zero axis-aligned relative displacement per split step, "
+                    "or retry with force_isometric=true. For "
                     "non-symmetric mixing use plan_mix(mode='2d_loop')."
                 ),
                 "failed_target_ids": failed_targets,

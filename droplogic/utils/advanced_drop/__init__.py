@@ -1268,7 +1268,8 @@ class AdvancedDrop:
 
     def isometric_split(self, droplet_id: int, steps: List[Tuple[int, int]],
                         simultaneous: bool = True, new_droplet_id: Optional[int] = None,
-                        event_id: Optional[str] = None, remove_duplicate_frames: bool = False):
+                        event_id: Optional[str] = None, remove_duplicate_frames: bool = False,
+                        force_isometric: bool = False):
         """
         Split a droplet into subdroplets of equal size with sequential symmetric displacement.
 
@@ -1281,6 +1282,9 @@ class AdvancedDrop:
                            If False, subdroplets within each step move sequentially.
             new_droplet_id: ID for the first new subdroplet (subsequent IDs auto-generated)
             event_id: Optional custom event identifier (default: "split")
+            force_isometric: Reshape a non-bisectable source to the closest safe
+                             recursively bisectable rectangle, preserving its
+                             electrode count, before splitting.
 
         Returns:
             List of IDs of newly created subdroplets
@@ -1303,8 +1307,18 @@ class AdvancedDrop:
         original_ids = {d.id for d in self.droplets}
 
         # Execute the isometric split - get new plan
+        split_metadata = {}
+        self.last_isometric_split_metadata = split_metadata
         updated_droplets, new_plan = isometric_split(
-            self.droplets, self.matrix, droplet_id, steps, simultaneous, new_droplet_id, self.system.logger
+            self.droplets,
+            self.matrix,
+            droplet_id,
+            steps,
+            simultaneous,
+            new_droplet_id,
+            self.system.logger,
+            force_isometric=force_isometric,
+            metadata_out=split_metadata,
         )
 
         # Extend existing plan if one exists

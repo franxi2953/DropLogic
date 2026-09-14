@@ -942,17 +942,34 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         droplet_id: int,
         steps: List[List[int]],
         simultaneous: bool = True,
+        force_isometric: bool = False,
         new_droplet_id: Optional[int] = None,
         event_id: Optional[str] = None,
         remove_duplicate_frames: bool = False,
         background: bool = False,
     ) -> Dict[str, Any]:
-        """Plan an isometric split; does not execute hardware."""
+        """Plan recursive equal splits; this does not execute hardware.
+
+        ``steps`` is a non-empty sequence of relative ``[d_row, d_col]``
+        displacement vectors, not absolute child destinations. Each vector must
+        contain exactly one non-zero axis and creates one split generation, so
+        N steps create 2^N final children. Example: ``[[0, 4]]`` makes two
+        children and separates them horizontally by symmetric relative motion.
+
+        The source must be a rectangle that can be bisected equally along every
+        requested axis. If it is not, the tool fails verbosely with its current
+        shape and exact retry arguments. Set ``force_isometric=true`` to reshape
+        it around its current centre to the closest recursively bisectable
+        rectangle while preserving electrode count. Forced reshaping still
+        fails if it would leave matrix bounds, touch blocked electrodes, collide
+        with another droplet, or violate either droplet's vital space.
+        """
         return _runtime_call(
             runtime.plan_isometric_split,
             droplet_id=droplet_id,
             steps=steps,
             simultaneous=simultaneous,
+            force_isometric=force_isometric,
             new_droplet_id=new_droplet_id,
             event_id=event_id,
             remove_duplicate_frames=remove_duplicate_frames,
