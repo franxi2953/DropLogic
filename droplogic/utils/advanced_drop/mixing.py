@@ -6,7 +6,14 @@ supporting split-recombine cycles and 2D looped motion patterns.
 """
 
 from typing import List, Tuple, Optional, Set, Dict, Any
-from .common import Droplet, DropletPlan, create_droplet, get_droplet_positions, relax_droplet_shape
+from .common import (
+    Droplet,
+    DropletPlan,
+    create_droplet,
+    get_droplet_positions,
+    get_droplet_vital_area,
+    relax_droplet_shape,
+)
 from .splitting import isometric_split
 from .move import move
 import numpy as np
@@ -95,7 +102,14 @@ def mix(droplets: List[Droplet],
     elif mode == "2d_loop":
         logger.debug("Entering 2D loop")
         updated_droplets, new_plan = _mix_2d_loop(
-            active_droplets, target_droplet, cycles, mixing_area_size, new_plan, logger, base_matrix
+            active_droplets,
+            target_droplet,
+            cycles,
+            mixing_area_size,
+            new_plan,
+            logger,
+            base_matrix,
+            collision_droplets=droplets,
         )
     else:
         raise ValueError(f"Invalid mixing mode: {mode}. Must be 'split_recombine' or '2d_loop'")
@@ -228,16 +242,32 @@ def _mix_split_recombine(active_droplets: List[Droplet], target_droplet: Droplet
 
             except Exception as e:
                 logger.warning(f"Split failed in cycle {cycle + 1}: {e}, switching to 2D loop")
-                return _mix_2d_loop(current_droplets, target_droplet, cycles - cycle, plan, logger)
+                return _mix_2d_loop(
+                    current_droplets,
+                    target_droplet,
+                    cycles - cycle,
+                    None,
+                    plan,
+                    logger,
+                )
         else:
             logger.debug(f"Cannot split droplet {current_droplet_id}, switching to 2D loop for remaining cycles")
-            return _mix_2d_loop(current_droplets, target_droplet, cycles - cycle, plan, logger)
+            return _mix_2d_loop(
+                current_droplets,
+                target_droplet,
+                cycles - cycle,
+                None,
+                plan,
+                logger,
+            )
 
     return current_droplets, plan
 
 
 def _mix_2d_loop(active_droplets: List[Droplet], target_droplet: Droplet, cycles: int,
-                mixing_area_size: Optional[int], plan: DropletPlan, logger, base_matrix: Optional[np.ndarray] = None) -> Tuple[List[Droplet], DropletPlan]:
+                mixing_area_size: Optional[int], plan: DropletPlan, logger,
+                base_matrix: Optional[np.ndarray] = None,
+                collision_droplets: Optional[List[Droplet]] = None) -> Tuple[List[Droplet], DropletPlan]:
     """Execute 2D looped motion mixing by moving between corner positions."""
     logger.debug(f"Starting 2D loop mixing for {cycles} cycles")
     logger.debug(f"Input plan has {len(plan.frames)} frames, {len(plan.droplet_trajectories)} trajectories")
@@ -261,6 +291,21 @@ def _mix_2d_loop(active_droplets: List[Droplet], target_droplet: Droplet, cycles
     # Store original position (center)
     original_position = target_droplet.origin_corner
     logger.debug(f"Starting from center position: {original_position}")
+
+    # Validate the complete path before appending a single frame or changing
+    # the target droplet's origin.  The old implementation only checked the
+    # matrix used to define the area (which may intentionally be a clean base
+    # matrix), so a loop could overwrite another droplet's electrodes.
+    trajectory = _build_2d_loop_trajectory(original_position, corners, cycles)
+    _validate_mixing_trajectory(
+        target_droplet,
+        active_droplets,
+        trajectory,
+        plan.frames[-1].shape,
+        mixing_area,
+        logger,
+        collision_droplets=collision_droplets,
+    )
 
     # Step 1: Move from center to first corner
     first_corner = corners[0]  # Top-left corner
@@ -366,6 +411,112 @@ def _calculate_direct_path(start_pos: Tuple[int, int], end_pos: Tuple[int, int])
                 path.append((ex, y))
 
     return path
+
+
+def _build_2d_loop_trajectory(
+    start_pos: Tuple[int, int],
+    corners: List[Tuple[int, int]],
+    cycles: int,
+) -> List[Tuple[int, int]]:
+    """Return every origin position used by the 2D loop, including endpoints."""
+    trajectory = [start_pos]
+    if not corners:
+        return trajectory
+
+    segments = [start_pos, corners[0]]
+    for _ in range(max(0, cycles)):
+        segments.extend(corners[1:] + [corners[0]])
+    segments.append(start_pos)
+
+    for segment_start, segment_end in zip(segments, segments[1:]):
+        path = _calculate_direct_path(segment_start, segment_end)
+        trajectory.extend(path[1:])
+    return trajectory
+
+
+def _validate_mixing_trajectory(
+    target_droplet: Droplet,
+    active_droplets: List[Droplet],
+    trajectory: List[Tuple[int, int]],
+    matrix_shape: Tuple[int, int],
+    mixing_area: Tuple[int, int, int, int],
+    logger,
+    collision_droplets: Optional[List[Droplet]] = None,
+) -> None:
+    """Reject a mixing path that leaves bounds or enters another droplet's space.
+
+    This is deliberately a geometry check, not a planner heuristic.  It runs
+    before ``_move_droplet_direct`` mutates either the plan or droplet origins,
+    making a failed mix atomic and actionable for an MCP caller.
+    """
+    rows, cols = matrix_shape
+    candidates = collision_droplets if collision_droplets is not None else active_droplets
+    blockers = [droplet for droplet in candidates if droplet.id != target_droplet.id]
+
+    for step_index, corner in enumerate(trajectory):
+        target_positions = get_droplet_positions(target_droplet, corner)
+        out_of_bounds = sorted(
+            [row, col]
+            for row, col in target_positions
+            if not (0 <= row < rows and 0 <= col < cols)
+        )
+        if out_of_bounds:
+            raise ValueError(
+                f"Cannot mix droplet {target_droplet.id}: the 2D trajectory leaves "
+                f"the matrix at step {step_index}, origin={list(corner)}; "
+                f"out_of_bounds_cells={out_of_bounds}. Mixing area={mixing_area}. "
+                "Choose a smaller mixing_area_size or move the source inward, "
+                "then retry. No frames or droplet state were changed."
+            )
+
+        target_vital_area = get_droplet_vital_area(target_droplet, corner)
+        step_conflicts = []
+        for blocker in blockers:
+            blocker_positions = get_droplet_positions(blocker, blocker.origin_corner)
+            blocker_vital_area = get_droplet_vital_area(blocker, blocker.origin_corner)
+            footprint_overlap = target_positions & blocker_positions
+            target_in_blocker_vital = target_positions & blocker_vital_area
+            blocker_in_target_vital = blocker_positions & target_vital_area
+
+            if not (footprint_overlap or target_in_blocker_vital or blocker_in_target_vital):
+                continue
+
+            if footprint_overlap:
+                conflict_type = "footprint collision"
+                conflict_cells = sorted(footprint_overlap)
+            else:
+                conflict_type = "vital-space collision"
+                conflict_cells = sorted(target_in_blocker_vital or blocker_in_target_vital)
+            step_conflicts.append((blocker, conflict_type, conflict_cells))
+
+        if step_conflicts:
+            for blocker, conflict_type, _conflict_cells in step_conflicts:
+                logger.warning(
+                    "Mixing path rejected: droplet %s conflicts with droplet %s at step %s (%s)",
+                    target_droplet.id,
+                    blocker.id,
+                    step_index,
+                    conflict_type,
+                )
+            first_blocker, first_type, first_cells = step_conflicts[0]
+            blocker_ids = [int(blocker.id) for blocker, _, _ in step_conflicts]
+            conflict_types = sorted({conflict_type for _, conflict_type, _ in step_conflicts})
+            raise ValueError(
+                f"Cannot mix droplet {target_droplet.id} in 2D loop: "
+                f"blocking_droplet_ids={blocker_ids}, conflict_types={conflict_types}. "
+                f"First conflict is {first_type} with blocker droplet {first_blocker.id} "
+                f"at step {step_index}, origin={list(corner)}, "
+                f"conflict_cells={first_cells}. "
+                f"Source position={list(target_droplet.origin_corner)}, "
+                f"blocker position={list(first_blocker.origin_corner)}, "
+                f"mixing_area={mixing_area}, source_vital_space={target_droplet.vital_space}, "
+                f"blocker_vital_space={first_blocker.vital_space}. Move the blocking "
+                "droplet(s) "
+                f"{blocker_ids} "
+                f"or droplet {target_droplet.id} and leave enough free space beyond "
+                "both droplets' vital_space before retrying. No frames or droplet "
+                "state were changed."
+            )
 
 
 def _add_pre_mix_shuttle(droplets: List[Droplet], droplet_id: int, plan: DropletPlan, logger) -> Tuple[List[Droplet], DropletPlan]:

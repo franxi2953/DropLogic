@@ -987,7 +987,15 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         remove_duplicate_frames: bool = False,
         background: bool = False,
     ) -> Dict[str, Any]:
-        """Plan droplet mixing; does not execute hardware."""
+        """Plan droplet mixing; does not execute hardware.
+
+        Both ``2d_loop`` and ``split_recombine`` require clear space around
+        the source. The complete 2D loop is validated against every other
+        droplet footprint and both droplets' ``vital_space`` before frames are
+        created. On collision the tool fails with the blocking droplet, first
+        conflicting path step, and a recommendation to move droplets apart
+        before retrying.
+        """
         return _runtime_call(
             runtime.plan_mix,
             droplet_id=droplet_id,

@@ -17,6 +17,7 @@ from droplogic.utils.advanced_drop.common import (
     get_droplet_positions,
 )
 from droplogic.utils.advanced_drop.merge import merge
+from droplogic.utils.advanced_drop.mixing import mix
 from droplogic.utils.advanced_drop.splitting import isometric_split, reservoir_extraction
 from droplogic.utils.advanced_drop.validation import (
     build_merge_product_shape,
@@ -171,6 +172,78 @@ class IsometricSplitValidationRegressionTests(unittest.TestCase):
                 [(0, 4)],
                 force_isometric=True,
             )
+
+
+class MixingCollisionRegressionTests(unittest.TestCase):
+    def test_2d_loop_rejects_blocker_on_path_before_mutation(self):
+        source = make_droplet(7, (50, 50), SHAPE_2X2, vital_space=1)
+        # The default 10-electrode area reaches row 45; this blocker lies on
+        # the first horizontal leg from the source to the top-left corner.
+        blocker = make_droplet(8, (45, 48), SHAPE_2X2, vital_space=1)
+        droplets = [source, blocker]
+        plan = make_plan(droplets, active_ids=[7, 8])
+        original_source_position = source.origin_corner
+        original_frame_count = plan.frame_count
+
+        with self.assertRaises(ValueError) as raised:
+            mix(
+                droplets,
+                plan.frames[-1],
+                7,
+                mode="2d_loop",
+                mixing_area_size=10,
+                cycles=1,
+                existing_plan=plan,
+                base_matrix=np.zeros_like(MATRIX),
+            )
+
+        message = str(raised.exception)
+        self.assertIn("droplet 7", message)
+        self.assertIn("blocker droplet 8", message)
+        self.assertRegex(message, r"footprint collision|vital-space collision")
+        self.assertIn("blocking droplet(s) [8]", message)
+        self.assertIn("leave enough free space", message)
+        self.assertEqual(source.origin_corner, original_source_position)
+        self.assertEqual(plan.frame_count, original_frame_count)
+        self.assertEqual(len(plan.frames), 1)
+
+    def test_2d_loop_allows_blocker_outside_path(self):
+        source = make_droplet(7, (50, 50), SHAPE_2X2, vital_space=1)
+        blocker = make_droplet(8, (70, 70), SHAPE_2X2, vital_space=1)
+        droplets = [source, blocker]
+        plan = make_plan(droplets, active_ids=[7, 8])
+
+        updated, mixed_plan = mix(
+            droplets,
+            plan.frames[-1],
+            7,
+            mode="2d_loop",
+            mixing_area_size=10,
+            cycles=1,
+            existing_plan=plan,
+            base_matrix=np.zeros_like(MATRIX),
+        )
+
+        self.assertEqual(source.origin_corner, (50, 50))
+        self.assertGreater(mixed_plan.frame_count, 1)
+        self.assertEqual(updated[0].origin_corner, (50, 50))
+
+    def test_split_recombine_fallback_passes_logger_to_2d_loop(self):
+        source = make_droplet(7, (50, 50), {(0, 0), (0, 1), (1, 0)}, vital_space=1)
+        plan = make_plan([source], active_ids=[7])
+
+        updated, mixed_plan = mix(
+            [source],
+            plan.frames[-1],
+            7,
+            mode="split_recombine",
+            cycles=1,
+            existing_plan=plan,
+            base_matrix=np.zeros_like(MATRIX),
+        )
+
+        self.assertEqual(updated[0].origin_corner, (50, 50))
+        self.assertGreater(mixed_plan.frame_count, 1)
 
 
 class MergeRegressionTests(unittest.TestCase):
