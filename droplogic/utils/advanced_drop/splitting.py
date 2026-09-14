@@ -474,7 +474,7 @@ def isometric_split(
     logger.info(
         "Isometric split completed: created %d final children from droplet %s",
         len(final_child_ids),
-        droplet_id,
+        source_droplet.id,
     )
     return droplets.copy(), new_plan
 
