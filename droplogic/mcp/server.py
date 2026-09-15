@@ -991,10 +991,12 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
 
         Both ``2d_loop`` and ``split_recombine`` require clear space around
         the source. The complete 2D loop is validated against every other
-        droplet footprint and both droplets' ``vital_space`` before frames are
-        created. On collision the tool fails with the blocking droplet, first
-        conflicting path step, and a recommendation to move droplets apart
-        before retrying.
+        active droplet footprint and both droplets' ``vital_space`` before
+        frames are created; inactive parent IDs already consumed by a merge or
+        split are ignored. On collision the tool fails with the active blocker,
+        first conflicting path step, and a recommendation to move droplets
+        apart before retrying. Do not delete a liquid-bearing droplet merely to
+        create mixing space.
         """
         return _runtime_call(
             runtime.plan_mix,

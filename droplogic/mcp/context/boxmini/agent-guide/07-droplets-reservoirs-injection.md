@@ -13,9 +13,11 @@ Droplet tools:
 - Use `update_droplet_position` only after visual/user confirmation that the physical droplet is at that coordinate.
 - `update_droplet_targets` returns compact count/id summary by default. Set `include_summary=true` only when the full droplet summary is needed.
 - `delete_droplet(droplet_id=...)` removes the logical droplet and, by default, clears that droplet's electrodes in the next plan frame (`persist_electrodes=false`). Use `persist_electrodes=true` only for explicit supervised debugging where the physical/electrical footprint must remain active; otherwise it leaves ghost electrodes that can confuse later planning and visual interpretation.
+- Do not use `delete_droplet` to make room for routing, splitting, recombination, or mixing. A tracked droplet may contain physical liquid, and deleting its logical record does not move or remove that liquid. Move the active blocker to a safe parking position with sufficient clearance instead. Delete only for an explicit disposal/cleanup objective or when there is no physically valid alternative and the consequence is understood. Inactive parent IDs already consumed by a merge or split are historical records, not movable blockers.
 - For droplets larger than `1 x 1`, default `vital_space=2` and at least `2` electrodes between extraction targets/reservoir exits unless specified otherwise.
 - SIPP gets expensive with many droplets, dense routes, narrow corridors, overlapping vital spaces, or crossing/reordering. For hardware, keep each movement planning batch to `5-10` droplets maximum and prefer `5` in crowded or crossing layouts.
 - Check that intended final positions and vital spaces do not intersect current droplet positions. If they do, do not ask SIPP to solve the swap in one call; move the blockers to intermediate parking positions first.
+- `split_recombine` and `2d_loop` mixing both require a clear corridor around the target for all intermediate frames. Other active droplets' bodies or reserved `vital_space` can cause a direct collision or make the corridor too small even when the final target is valid. If the tool reports active blocker ids/geometry, move those blockers or select a larger open mixing area before retrying; do not delete them and do not repeat identical arguments.
 
 Reservoir and injection rules:
 - Default cartridge family: Acxel 16k.

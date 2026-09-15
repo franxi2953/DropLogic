@@ -199,13 +199,57 @@ class MixingCollisionRegressionTests(unittest.TestCase):
 
         message = str(raised.exception)
         self.assertIn("droplet 7", message)
-        self.assertIn("blocker droplet 8", message)
+        self.assertIn("active blocker droplet 8", message)
         self.assertRegex(message, r"footprint collision|vital-space collision")
-        self.assertIn("blocking droplet(s) [8]", message)
+        self.assertIn("active blocking droplet(s) [8]", message)
         self.assertIn("leave enough free space", message)
+        self.assertIn("Do not delete droplets", message)
         self.assertEqual(source.origin_corner, original_source_position)
         self.assertEqual(plan.frame_count, original_frame_count)
         self.assertEqual(len(plan.frames), 1)
+
+    def test_2d_loop_ignores_inactive_parents_consumed_by_merge(self):
+        source = make_droplet(7, (50, 50), SHAPE_2X2, vital_space=1)
+        consumed_parent_1 = make_droplet(1, (50, 50), SHAPE_2X2, vital_space=1)
+        consumed_parent_2 = make_droplet(2, (50, 50), SHAPE_2X2, vital_space=1)
+        active_control = make_droplet(8, (75, 75), SHAPE_2X2, vital_space=1)
+        droplets = [consumed_parent_1, consumed_parent_2, source, active_control]
+        plan = make_plan(droplets, active_ids=[7, 8])
+
+        updated, mixed_plan = mix(
+            droplets,
+            plan.frames[-1],
+            7,
+            mode="2d_loop",
+            mixing_area_size=10,
+            cycles=1,
+            existing_plan=plan,
+            base_matrix=np.zeros_like(MATRIX),
+        )
+
+        self.assertGreater(mixed_plan.frame_count, 1)
+        self.assertEqual(mixed_plan.active_droplets_per_frame[0], [7, 8])
+        self.assertEqual({droplet.id for droplet in updated}, {7, 8})
+
+    def test_mix_rejects_inactive_historical_target(self):
+        historical = make_droplet(1, (50, 50), SHAPE_2X2, vital_space=1)
+        active_product = make_droplet(7, (50, 50), SHAPE_2X2, vital_space=1)
+        droplets = [historical, active_product]
+        plan = make_plan(droplets, active_ids=[7])
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Cannot mix inactive droplet 1.*Historical droplets consumed by merge or split",
+        ):
+            mix(
+                droplets,
+                plan.frames[-1],
+                1,
+                mode="2d_loop",
+                cycles=1,
+                existing_plan=plan,
+                base_matrix=np.zeros_like(MATRIX),
+            )
 
     def test_2d_loop_allows_blocker_outside_path(self):
         source = make_droplet(7, (50, 50), SHAPE_2X2, vital_space=1)

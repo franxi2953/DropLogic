@@ -2,6 +2,9 @@
 
 This is the pinned BoxMini operating guide entrypoint. It should be sent on every agent turn as authoritative context, outside the compactable event log. Detailed rules live in `agent-guide/*.md`; an MCP host can apply the `context_update` from `select_guide_context` for one turn, or an agent can read a file explicitly with `read_context_file(path)`.
 
+## Always-Pinned Summary
+- Treat liquid-bearing droplets as physical material, not disposable planner objects. When a droplet blocks routing, mixing, splitting, or another operation, move it to a safe parking position with adequate `vital_space`; do not call `delete_droplet` merely to create space. Delete only for an explicit disposal/cleanup objective or when no physically valid alternative exists and the consequence is understood. Historical inactive parent IDs consumed by a merge or split are not active blockers and should not be deleted to repair a later plan.
+
 ## Guide Expansion Protocol
 - Treat this file as the stable operating contract and index.
 - Before hardware work, refresh detailed knowledge by selecting or reading the relevant `agent-guide/*.md` files.
@@ -54,7 +57,7 @@ This is the pinned BoxMini operating guide entrypoint. It should be sent on ever
 
 ## Droplet And Routing Contract
 - Use `create_droplet`/`add_droplets`, `update_droplet_targets`, `plan_move`, `plan_reservoir_extraction`, `plan_isometric_split`, `plan_mix`, and `plan_merge`.
-- Retarget droplets instead of deleting/recreating them.
+- Retarget or park droplets instead of deleting/recreating them. A logical deletion does not move or remove physical liquid and can clear electrodes beneath material that is still present. Use `delete_droplet` only for an explicit disposal/cleanup objective or when no safe movement alternative exists.
 - For real hardware, keep `plan_move` batches to `5-10` droplets. Prefer `5` when droplets have multi-electrode footprints, large `vital_space`, dense layouts, crossings, reordering, or targets near another droplet's vital space.
 - `plan_move` moves every active droplet whose target differs from current position, not only recently retargeted droplets.
 - Read `update_droplet_targets` `target_validation` every time. If `ok=false`, do not call `plan_move`; use `target_validation.suggested_targets` when present or choose staged parking/intermediate targets.

@@ -87,6 +87,15 @@ def mix(droplets: List[Droplet],
         active_droplets = [d for d in droplets if d.id in last_frame_active]
     else:
         active_droplets = droplets
+
+    active_ids = {droplet.id for droplet in active_droplets}
+    if target_droplet.id not in active_ids:
+        raise ValueError(
+            f"Cannot mix inactive droplet {target_droplet.id}. "
+            "plan_mix only operates on droplets active in the latest plan frame; "
+            f"active_droplet_ids={sorted(active_ids)}. Historical droplets consumed "
+            "by merge or split operations are not movable blockers."
+        )
     
     new_plan.active_droplets_per_frame.append([d.id for d in active_droplets])
 
@@ -106,7 +115,7 @@ def mix(droplets: List[Droplet],
             original_droplet_ids,
             mixing_area_size=mixing_area_size,
             base_matrix=base_matrix,
-            collision_droplets=droplets,
+            collision_droplets=active_droplets,
         )
     elif mode == "2d_loop":
         logger.debug("Entering 2D loop")
@@ -118,7 +127,7 @@ def mix(droplets: List[Droplet],
             new_plan,
             logger,
             base_matrix,
-            collision_droplets=droplets,
+            collision_droplets=active_droplets,
         )
     else:
         raise ValueError(f"Invalid mixing mode: {mode}. Must be 'split_recombine' or '2d_loop'")
@@ -468,8 +477,13 @@ def _validate_mixing_trajectory(
     making a failed mix atomic and actionable for an MCP caller.
     """
     rows, cols = matrix_shape
+    active_ids = {droplet.id for droplet in active_droplets}
     candidates = collision_droplets if collision_droplets is not None else active_droplets
-    blockers = [droplet for droplet in candidates if droplet.id != target_droplet.id]
+    blockers = [
+        droplet
+        for droplet in candidates
+        if droplet.id in active_ids and droplet.id != target_droplet.id
+    ]
 
     for step_index, corner in enumerate(trajectory):
         target_positions = get_droplet_positions(target_droplet, corner)
@@ -522,17 +536,19 @@ def _validate_mixing_trajectory(
             raise ValueError(
                 f"Cannot mix droplet {target_droplet.id} in 2D loop: "
                 f"blocking_droplet_ids={blocker_ids}, conflict_types={conflict_types}. "
-                f"First conflict is {first_type} with blocker droplet {first_blocker.id} "
+                f"First conflict is {first_type} with active blocker droplet {first_blocker.id} "
                 f"at step {step_index}, origin={list(corner)}, "
                 f"conflict_cells={first_cells}. "
                 f"Source position={list(target_droplet.origin_corner)}, "
                 f"blocker position={list(first_blocker.origin_corner)}, "
                 f"mixing_area={mixing_area}, source_vital_space={target_droplet.vital_space}, "
-                f"blocker_vital_space={first_blocker.vital_space}. Move the blocking "
+                f"blocker_vital_space={first_blocker.vital_space}. Move the active blocking "
                 "droplet(s) "
                 f"{blocker_ids} "
                 f"or droplet {target_droplet.id} and leave enough free space beyond "
-                "both droplets' vital_space before retrying. No frames or droplet "
+                "both droplets' vital_space before retrying. Do not delete droplets "
+                "to resolve a spacing conflict: they may contain physical liquid, and "
+                "deleting logical state does not move that liquid. No frames or droplet "
                 "state were changed."
             )
 
