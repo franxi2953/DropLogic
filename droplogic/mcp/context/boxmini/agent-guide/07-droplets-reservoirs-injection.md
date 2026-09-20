@@ -17,7 +17,7 @@ Droplet tools:
 - For droplets larger than `1 x 1`, default `vital_space=2` and at least `2` electrodes between extraction targets/reservoir exits unless specified otherwise.
 - SIPP gets expensive with many droplets, dense routes, narrow corridors, overlapping vital spaces, or crossing/reordering. For hardware, keep each movement planning batch to `5-10` droplets maximum and prefer `5` in crowded or crossing layouts.
 - Check that intended final positions and vital spaces do not intersect current droplet positions. If they do, do not ask SIPP to solve the swap in one call; move the blockers to intermediate parking positions first.
-- `split_recombine` and `2d_loop` mixing both require a clear corridor around the target for all intermediate frames. Other active droplets' bodies or reserved `vital_space` can cause a direct collision or make the corridor too small even when the final target is valid. If the tool reports active blocker ids/geometry, move those blockers or select a larger open mixing area before retrying; do not delete them and do not repeat identical arguments.
+- Load `agent-guide/14-routing-collisions-recovery.md` when targets overlap, SIPP fails, or blockers need staged parking. Load `agent-guide/13-split-mix-merge-geometry.md` for mixing or other geometry primitives.
 
 Reservoir and injection rules:
 - Default cartridge family: Acxel 16k.
