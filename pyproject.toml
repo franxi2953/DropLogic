@@ -26,6 +26,7 @@ classifiers = [
 ]
 
 dependencies = [
+    "tomli>=2; python_version < '3.11'",
     "rich",
     "numpy",
     "opencv-python>=4.8",

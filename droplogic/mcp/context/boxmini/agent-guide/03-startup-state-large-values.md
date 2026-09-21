@@ -10,7 +10,11 @@ Persistence rules:
 - The last processed `electrode_matrix.matrix` persists in a runtime sidecar such as `config.runtime-state.json`.
 - BoxMini restores the last active matrix by default. Startup does not mean all electrodes are off.
 - Use `reset_matrix=true` only when the user clearly wants an all-off startup; this sends an all-off command and persists zero/off afterward.
-- Runtime telemetry such as `temperature.current`, `xy_stage.position`, light, camera, and microscope settings are session state, not sidecar-restored.
+- Measured values such as current temperature are read again from hardware; saved experiment settings are reapplied during recovery.
+
+Experiment continuity:
+- The latest experiment is saved automatically across runs and agents. `load_system(reset_matrix=false)` reapplies saved settings and restores the plan paused; continue or extend it without recreating droplets. `reset_matrix=true` starts fresh. If restoration fails, correct the reported problem and retry `restore_latest_experiment()`.
+- `runtime_status().experiment_state` shows the latest save. `save_runtime_checkpoint(output_path=...)` exports a separate recovery copy while execution and melting are paused.
 
 State inspection:
 - Trust the latest tool result inside the same action sequence. Do not refresh status after every tool call unless the next decision depends on fresh state that was not already returned.

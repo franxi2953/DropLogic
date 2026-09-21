@@ -41,8 +41,11 @@ merge_debug.json
 # Machine-specific local configuration/calibration copies
 local_config*.json
 config.local.json
+config.toml
 calibration_data.json
 *.runtime-state.json
+*.experiment.json.gz
+*.experiment.json.gz.*.previous
 
 # Archivos de MacOS
 .DS_Store

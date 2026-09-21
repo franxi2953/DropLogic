@@ -959,7 +959,7 @@ class StreamerVisualizer:
         )
         return empty_frame
 
-    def stop(self):
+    def stop(self, timeout_seconds=35.0):
         self.flag_exit.set()
         self._process_event.set()
         self._headless_active = False
@@ -971,17 +971,24 @@ class StreamerVisualizer:
             except Exception:
                 pass
 
+        deadline = time.monotonic() + max(0.0, timeout_seconds)
+        alive = []
         for thread_name in ("capture_thread", "processor_thread", "display_thread", "thread"):
             thread = getattr(self, thread_name, None)
             if thread and thread is not current_thread and thread.is_alive():
-                thread.join(timeout=0.75)
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
                 if thread.is_alive():
+                    alive.append(thread_name)
                     self.logger.warning(
                         "%s thread for %s did not stop before timeout",
                         thread_name,
                         self.window_name,
                     )
 
+        if alive:
+            # Keep references and the stop flag: start() must not create a
+            # second consumer while the old capture is still blocked in SDK IO.
+            raise TimeoutError(f"Streamer threads did not stop: {alive}. Capture was not started; retry once camera IO has finished.")
         if self.thread is self.display_thread:
             self.thread = None
         self.display_thread = None
@@ -1179,7 +1186,8 @@ class MatrixVisualizer:
             return False
 
         try:
-            output_path = os.path.abspath(str(output_path))
+            from droplogic.output_paths import output_path as resolve_output
+            output_path = str(resolve_output("snapshots", output_path))
             output_dir = os.path.dirname(output_path)
             if output_dir:
                 os.makedirs(output_dir, exist_ok=True)

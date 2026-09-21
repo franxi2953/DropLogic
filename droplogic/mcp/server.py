@@ -30,6 +30,7 @@ def _redirect_prints_to_stderr() -> None:
 _redirect_prints_to_stderr()
 
 from .runtime import DropLogicMCPRuntime
+from .tool_results import capture_result_for_agent
 
 
 @contextlib.contextmanager
@@ -249,7 +250,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         log_level: Optional[str] = None,
         reset_matrix: bool = False,
     ) -> Dict[str, Any]:
-        """Load simulator, dmlite, or boxmini into the MCP runtime."""
+        """Initialize simulator, dmlite or boxmini and restore the last saved experiment paused. reset_matrix=true starts fresh instead."""
         return _runtime_call(
             runtime.load_system,
             system,
@@ -635,12 +636,12 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         wait_before_check: float = 0.5,
         wait_after_check: float = 0.5,
     ) -> Dict[str, Any]:
-        """Move to droplets and save direct microscope images; channel strings like FAM resolve current saved imaging presets.
+        """Save fresh microscope images at each droplet using saved channel presets (e.g. FAM). Positioning and exposure waits are automatic.
 
         If output_dir is omitted or relative, images are saved under the managed
         DropLogic capture directory instead of the repository root.
         """
-        return _runtime_call(
+        result = _runtime_call(
             runtime.capture_droplet_images,
             droplet_ids=droplet_ids,
             channels=channels,
@@ -654,6 +655,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             wait_before_check=wait_before_check,
             wait_after_check=wait_after_check,
         )
+        return capture_result_for_agent(result)
 
     @mcp.tool()
     def temperature_hold(
@@ -1078,12 +1080,26 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
 
     @mcp.tool()
     def verify_droplets(
-        frame_idx: int,
+        frame_idx: Optional[int] = None,
         droplet_ids: Optional[List[int]] = None,
         save_frames_path: Optional[str] = None,
         debug: bool = False,
+        expected_positions: Optional[Dict[str, List[int]]] = None,
     ) -> Dict[str, Any]:
-        """Verify droplet positions for a plan frame.
+        """Check droplet presence with microscope/YOLO while execution is paused.
+
+        Omit frame_idx to inspect the last successfully applied frame, optionally
+        selecting droplet_ids=[7]. Without an applied plan, provide registered
+        droplets' top-left positions: expected_positions={"7": [60, 60]}.
+        Do not combine expected_positions and frame_idx. Explicit frame_idx
+        refers to the applied plan; future/unapplied frames are rejected. Older
+        indices inspect live liquid at historical coordinates, not old images.
+        This moves the stage and changes imaging; pause whole-chip overview first.
+        debug=True returns simulated evidence, not YOLO observations.
+
+        Omit droplet_ids to inspect all active/resolved targets. Returns per-ID
+        validation_results, frame_files, stage_movements, resolved frame_idx,
+        position_source, expected_positions, and simulated.
 
         Pass save_frames_path to save one brightfield debug image per checked
         droplet; failed checks without saved frames should be treated as
@@ -1096,6 +1112,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             droplet_ids=droplet_ids,
             save_frames_path=save_frames_path,
             debug=debug,
+            expected_positions=expected_positions,
         )
 
     @mcp.tool()
@@ -1198,6 +1215,31 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
     def save_protocol(output_path: str) -> Dict[str, Any]:
         """Save current plan and droplets to a pickle protocol file."""
         return _runtime_call(runtime.save_protocol, output_path)
+
+    @mcp.tool()
+    def pause_melting_curve_capture() -> Dict[str, Any]:
+        """Pause melting after the current step finishes. Wait for paused=true before saving a checkpoint."""
+        return _runtime_call(runtime.pause_melting_curve_capture)
+
+    @mcp.tool()
+    def resume_melting_curve_capture() -> Dict[str, Any]:
+        """Resume a paused/restored melting routine. Completed steps are kept; an unfinished step repeats its hold."""
+        return _runtime_call(runtime.resume_melting_curve_capture)
+
+    @mcp.tool()
+    def save_runtime_checkpoint(output_path: str) -> Dict[str, Any]:
+        """Save the experiment for continuation after restart. Pause execution and melting first; restart only after saving succeeds."""
+        return _runtime_call(runtime.save_runtime_checkpoint, output_path)
+
+    @mcp.tool()
+    def restore_runtime_checkpoint(input_path: str) -> Dict[str, Any]:
+        """Apply an exported experiment's hardware settings and restore its plan paused."""
+        return _runtime_call(runtime.restore_runtime_checkpoint, input_path)
+
+    @mcp.tool()
+    def restore_latest_experiment() -> Dict[str, Any]:
+        """Retry restoration of the last saved experiment after resolving a hardware error. load_system normally restores it automatically."""
+        return _runtime_call(runtime.restore_latest_experiment)
 
     @mcp.tool()
     def start_plan(
@@ -1493,6 +1535,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Run the DropLogic MCP server.")
+    parser.add_argument("--output-config", help="TOML file containing [paths.droplogic].")
     parser.add_argument(
         "--transport",
         choices=("stdio", "streamable-http", "sse"),
@@ -1556,6 +1599,9 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
+    if args.output_config:
+        from droplogic import configure_output_paths
+        configure_output_paths(config_file=args.output_config)
     runtime = DropLogicMCPRuntime(
         config_file=args.config,
         log_level=args.log_level,

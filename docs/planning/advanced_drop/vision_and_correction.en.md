@@ -6,17 +6,29 @@ Simulator and DMLite workflows can still use debug modes and logical correction 
 
 ## Verify Droplets
 
-`verify_droplets()` checks whether droplets are where the plan expects them to be.
+`verify_droplets()` checks droplet presence near expected positions with microscope/YOLO. Omit `frame_idx` to use the last successfully applied frame and its active droplets, not the planned tail or the executor's next-frame cursor. Pause execution before calling it.
 
 ```python
 results, frame_files = system.advanced_drop.verify_droplets(
-    frame_idx=20,
     droplet_ids=[1, 2],
     save_frames_path="runs/verification_frames",
 )
 ```
 
-Returns:
+Without an executed plan, provide registered droplets' expected top-left `[row, col]` coordinates:
+
+```python
+results, frame_files = system.advanced_drop.verify_droplets(
+    expected_positions={1: [34, 42]},
+    save_frames_path="runs/verification_frames",
+)
+```
+
+The footprint must be registered so the microscope can center on it; this call does not create liquid or change logical positions. Omit `droplet_ids` to inspect all resolved targets, or pass a subset. Do not combine `expected_positions` and `frame_idx`. Explicit `frame_idx` refers to the last applied plan, rejects future/unapplied indices, and inspects live liquid at historical coordinates; it does not retrieve historical images.
+
+The MCP tool accepts the same arguments (JSON keys such as `"1"`) and returns `validation_results`, `frame_files`, `stage_movements`, resolved `frame_idx`, `position_source`, `expected_positions`, and `simulated`. MCP relative capture paths use the managed capture directory; direct Python calls use the supplied filesystem path.
+
+The Python method returns:
 
 - `results`: dictionary mapping `droplet_id` to `True` or `False`.
 - `frame_files`: dictionary mapping `droplet_id` to saved image paths when `save_frames_path` is provided.
@@ -26,17 +38,21 @@ Requirements:
 - XY stage module.
 - camera or microscope module.
 - an initialized `DropletPositionValidator`.
+- a working microscope streamer and loaded droplet YOLO model for real verification.
+
+Verification moves the stage and temporarily changes illumination/imaging. Save evidence for real checks: `False` without a usable image is inconclusive, not proof that liquid is absent. Detection checks presence near the expected center, not droplet identity. Inspect a mismatch before changing logical positions or deleting anything.
 
 Use debug mode to test recovery logic without hardware vision:
 
 ```python
 results, frame_files = ad.verify_droplets(
-    frame_idx=10,
-    droplet_ids=[1],
+    expected_positions={1: [34, 42]},
     debug=True,
     save_frames_path="runs/debug_verification",
 )
 ```
+
+`debug=True` returns simulated booleans and optional black images; it does not run YOLO. Register droplet 1's footprint first; no executed plan is needed for this example.
 
 ## Correct Logical Position
 

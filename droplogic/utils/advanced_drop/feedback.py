@@ -123,40 +123,63 @@ class DropletPositionValidator:
                             frame_idx: int = 0,
                             droplet_ids: Optional[List[int]] = None,
                             move_stage: bool = True,
-                            save_frames_path: Optional[str] = None) -> Tuple[Dict[int, bool], Dict[int, Optional[str]]]:
+                            save_frames_path: Optional[str] = None,
+                            plan: Optional[DropletPlan] = None) -> Tuple[Dict[int, bool], Dict[int, Optional[str]]]:
+        """Executor-level check immediately after a frame is applied.
+
+        The executor supplies its actual executing plan. This lower-level helper
+        intentionally does not require paused execution; user/MCP calls should
+        use AdvancedDrop.verify_droplets() for applied-frame resolution and guards.
         """
-        """
-        # Always use the bound DropSystem's advanced_drop plan and droplets
-        plan = self.advanced_drop.plan if self.advanced_drop else getattr(self.system_context.advanced_drop, 'plan', None)
+        if plan is None:
+            plan = self.advanced_drop.plan if self.advanced_drop else getattr(self.system_context.advanced_drop, 'plan', None)
         self.droplets = getattr(self.system_context.advanced_drop, 'droplets', None)
         if plan is None:
             raise ValueError("DropSystem provided but no advanced_drop.plan found on it")
+        if frame_idx < 0 or frame_idx >= len(plan.frames):
+            raise ValueError(f"Verification frame {frame_idx} is outside the executing plan.")
+        active_frames = getattr(plan, "active_droplets_per_frame", None) or []
+        active_ids = active_frames[frame_idx] if frame_idx < len(active_frames) else None
+        if droplet_ids is None:
+            # Old trajectories can remain after a merge/split. An explicit empty
+            # active list is authoritative and must not trigger old-ID checks.
+            droplet_ids = active_ids if active_ids is not None else [
+                did for did, traj in plan.droplet_trajectories.items()
+                if len(traj) > frame_idx and traj[frame_idx] is not None
+            ]
+
+        positions = {}
+        for did in droplet_ids:
+            trajectory = plan.droplet_trajectories.get(did)
+            is_active = active_ids is None or did in active_ids
+            positions[did] = trajectory[frame_idx] if is_active and trajectory is not None and frame_idx < len(trajectory) else None
+        return self.validate_positions(positions, frame_idx, move_stage, save_frames_path)
+
+    def validate_positions(self, positions, frame_idx=None, move_stage=True,
+                           save_frames_path=None, droplets=None):
+        """Inspect explicit top-left electrode positions using the usual vision pipeline."""
         if self.stage is None or self.camera is None or self.streamer is None:
             raise ValueError("Hardware auto-detection failed. Check that DropSystem has xy_stage, camera/microscope, and streamer visualizer.")
-
-        # Determine which droplets to check. If we have an DropSystem use its droplets list.
-        if droplet_ids is None:
-            # Check all droplets that have trajectories up to this frame
-            droplet_ids = [did for did, traj in plan.droplet_trajectories.items() if len(traj) > frame_idx]
-
         results = {}
         frame_files = {}
         self.last_stage_movements = []
 
+        if not positions:
+            return results, frame_files
+
+        if save_frames_path:
+            from droplogic.output_paths import output_path
+            save_frames_path = str(output_path("vision", save_frames_path))
         original_settings = self._snapshot_brightfield_standard_setup()
         try:
             self._ensure_brightfield_standard_setup()
 
-            for droplet_id in droplet_ids:
-                trajectory = plan.droplet_trajectories.get(droplet_id)
-                if trajectory is None or len(trajectory) <= frame_idx:
+            for droplet_id, expected_position in positions.items():
+                if expected_position is None:
                     self.logger.warning(f"No trajectory for droplet {droplet_id} at frame {frame_idx}")
                     results[droplet_id] = False
                     frame_files[droplet_id] = None
                     continue
-
-                # Get expected position for this frame
-                expected_position = trajectory[frame_idx]
 
                 # Generate frame filename if saving is requested
                 frame_filename = None
@@ -171,6 +194,7 @@ class DropletPositionValidator:
                     expected_position,
                     move_stage,
                     frame_filename,
+                    droplets=droplets,
                 )
                 results[droplet_id] = found
                 frame_files[droplet_id] = saved_frame
@@ -373,12 +397,15 @@ class DropletPositionValidator:
             "verify_droplets brightfield warm-up timed out; continuing with the latest available frame"
         )
 
-    def _check_droplet_at_position(self, droplet_id: int, electrode_pos: Tuple[int, int], move_stage: bool = True, save_frame_path: Optional[str] = None) -> Tuple[bool, Optional[str]]:
+    def _check_droplet_at_position(self, droplet_id: int, electrode_pos: Tuple[int, int], move_stage: bool = True, save_frame_path: Optional[str] = None, droplets=None) -> Tuple[bool, Optional[str]]:
         """Check if there's a droplet at a specific electrode position by moving to its center."""
         try:
             # Calculate the center of the droplet at this position
             # We need to get the droplet object to know its shape
-            stage_coords = calculate_droplet_center(droplet_id, electrode_pos, self.advanced_drop.droplets, self.logger)
+            stage_coords = calculate_droplet_center(
+                droplet_id, electrode_pos,
+                self.advanced_drop.droplets if droplets is None else droplets, self.logger,
+            )
             # Move stage to droplet center position using update_state queuing system
             if move_stage:
                 move_started_at = time.time()

@@ -248,7 +248,7 @@ Agents can poll `visualizer_frame` for current frames. Browser clients can call 
 
 | Tool | Purpose |
 | --- | --- |
-| `verify_droplets` | Check droplet positions for a plan frame |
+| `verify_droplets` | Check droplet presence at the last applied frame (default) or at explicit `expected_positions` without a plan; see [vision and correction](../planning/advanced_drop/vision_and_correction.en.md) |
 | `detect_condensates` | Run condensate detection from the current imaging setup |
 
 Debug mode can be used without live imaging:

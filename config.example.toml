@@ -1,0 +1,9 @@
+# Output destinations only. Hardware/calibration settings remain in config.json.
+# Use configure_output_paths(config_file="config.toml"), DROPLOGIC_OUTPUT_CONFIG,
+# or droplogic-mcp --output-config config.toml before initializing the system.
+[paths.droplogic]
+root = "output/droplogic"
+# Optional individual destinations, relative to this TOML file:
+# captures = 'D:\Experiments\captures'
+# logs = 'D:\Experiments\logs'
+# runtime = 'D:\Experiments\runtime'

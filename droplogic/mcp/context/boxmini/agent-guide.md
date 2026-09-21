@@ -3,7 +3,14 @@
 This is the pinned BoxMini operating guide entrypoint. It should be sent on every agent turn as authoritative context, outside the compactable event log. Detailed rules live in `agent-guide/*.md`; an MCP host can apply the `context_update` from `select_guide_context` for one turn, or an agent can read a file explicitly with `read_context_file(path)`.
 
 ## Always-Pinned Summary
-- Treat liquid-bearing droplets as physical material, not disposable planner objects. When a droplet blocks routing, mixing, splitting, or another operation, move it to a safe parking position with adequate `vital_space`; do not call `delete_droplet` merely to create space. Delete only for an explicit disposal/cleanup objective or when no physically valid alternative exists and the consequence is understood. Historical inactive parent IDs consumed by a merge or split are not active blockers and should not be deleted to repair a later plan.
+- Treat the active goal and fresh MCP state as authoritative; historical tool results describe past events and must not override current state.
+- Work one physical segment at a time: plan, inspect, execute to a breakpoint, wait or arm a Dashboard event, verify, then plan the next segment. A logical plan is not physical completion.
+- Never execute a primitive whose result reports `ok=false`, `planning_success=false`, `primitive_validation.ok=false`, or `result=null`. Load the relevant recovery guide and change the failed precondition before retrying.
+- Treat liquid-bearing droplets as physical material, not disposable planner objects. Move blockers to safe parking positions with adequate `vital_space`; do not delete/recreate them merely to create space or repair geometry. Historical inactive parent IDs consumed by merge/split are not active blockers.
+- A successful `load_system(..., reset_matrix=true)` or `restart_system(..., reset_matrix=true)` is the complete clean initialization. Do not follow it with `emergency_stop`, `clear_droplet_state`, or another reset unless a later result proves a separate fault.
+- When the user requests whole-cartridge display during a protocol, keep `whole_chip_camera` for every execution segment and keep verification disabled until the protocol ends or the user requests microscope inspection.
+- In Dashboard runs, prefer an event wakeup for background execution, planning, imaging, or temperature work. Arm the event, end the turn, and continue the same goal from fresh state on wakeup; do not poll repeatedly.
+- Complete a goal only after current execution/status/vision/user evidence proves the requested physical outcome. Pause the logical timeline on completion or while awaiting a human decision.
 
 ## Guide Expansion Protocol
 - Treat this file as the stable operating contract and index.
@@ -12,11 +19,14 @@ This is the pinned BoxMini operating guide entrypoint. It should be sent on ever
 - Detailed guide expansions are scoped to the current reasoning context. A change of operational phase is a mandatory context boundary. Dashboard hosts refresh the detailed set automatically after each tool result; other MCP hosts should apply `select_guide_context(paths=[...], reason="...")` before their next model turn.
 - Do not use `read_context_file` as a substitute for the host guide-selection protocol. Use it only for an additional narrow detail after the relevant replacement is selected.
 - Select only the shards needed for the next phase (at most five). Do not retain unrelated extraction or routing shards merely because they were useful earlier. Use these required sets:
-  - Planning/routing/splitting/mixing: `06-planning-execution-rhythm.md` plus the relevant `07-droplets-reservoirs-injection.md` or `08-reservoir-extraction.md`.
+  - Planning or execution: `06-planning-execution-rhythm.md`.
+  - Droplet creation, reservoirs, or injection: `07-droplets-reservoirs-injection.md`; extraction: `08-reservoir-extraction.md`.
+  - Split, mix, or merge geometry: `13-split-mix-merge-geometry.md` plus `06-planning-execution-rhythm.md` when the result will be executed.
+  - Routing, crossings, SIPP, target validation, blockers, or parking: `14-routing-collisions-recovery.md` plus `06-planning-execution-rhythm.md` when the result will be executed.
   - Whole-chip/fixed-view execution or view diagnosis: `09-execution-view-modes-diagnostics.md`.
   - Imaging, lighting, vision, or image capture: `10-imaging-light-vision.md`.
   - Temperature, melting, temperature holds/routines, or melting-curve capture: `11-temperature.md`; include `10-imaging-light-vision.md` when the operation captures images.
-  - Recovery after a failed plan, validation failure, fault, or execution-view problem: `06-planning-execution-rhythm.md` plus `12-faults-safety-stops.md` and the guide for the failed primitive.
+  - Recovery after a failed plan or geometry primitive: `13-split-mix-merge-geometry.md` and/or `14-routing-collisions-recovery.md`, plus `12-faults-safety-stops.md` only for an actual safety/fault condition.
 - If a tool result shows `ok=false`, `planning_success=false`, `primitive_validation.ok=false`, `target_validation.ok=false`, `large_move_batch`, `pending_targets_not_in_request`, `suggested_targets`, `targets_reached`, execution-view trouble, imaging trouble, or any safety/fault condition, stop normal progression, replace the detailed guide context for recovery, then reason again. Do not retry the failed action first.
 - If the user asks for routing, extraction, merging, splitting, mixing, whole-cartridge visualization, matrix visualization, imaging, temperature, calibration, or recovery from a failed plan, apply the matching required set before acting.
 - If no expanded guide section covers the next risky action, call `read_context_file(path)` for the relevant shard.
@@ -94,21 +104,18 @@ This is the pinned BoxMini operating guide entrypoint. It should be sent on ever
 - Do not automatically restart/reinitialize real hardware after a fault.
 - If MCP restarts and state is lost, reload only after physical state is safe, then reconstruct logical droplets from current physical/visual state.
 
-## Isometric Split Contract
-- `plan_isometric_split.steps` are sequential relative `[d_row, d_col]` vectors, not absolute child destinations. Every vector has exactly one non-zero component and adds one recursive generation, so N vectors create `2^N` final children. `steps=[[0, 4]]` is one horizontal split.
-- The source footprint must be recursively bisectable along the requested axes. On the verbose non-isometric error, retry with the returned arguments and `force_isometric=true` only when reshaping is acceptable. This preserves electrode count and uses the closest axis-appropriate rectangle (8 electrodes normally become `2x4` for horizontal or `4x2` for vertical splitting).
-- Forced reshaping and every mixing mode need clear surrounding space. A 2D loop is checked along its complete path; split/recombine also needs room for the child droplets. Either may fail because of matrix bounds/obstacles, another droplet, or either droplet's vital space. Move the reported blockers or source, leave enough space, and retry; use `plan_mix(mode="2d_loop")` for a non-symmetric droplet when reshaping is unsuitable, but not as a collision bypass. Never clear already valid products merely because a later split or mix fails.
-
 ## Detailed Guide Files
 - `agent-guide/01-mission-tool-boundaries.md`: MCP tool boundaries and unsafe/raw-tool limits.
 - `agent-guide/02-hardware-coordinates.md`: matrix, stage, camera, and coordinate assumptions.
 - `agent-guide/03-startup-state-large-values.md`: startup rhythm, state refresh, and large-value handling.
 - `agent-guide/04-calibration-geometry.md`: calibration and geometry helpers.
 - `agent-guide/05-visualizers-cockpit-stage.md`: dashboard visualizers, streamer, matrix view, and stage presets.
-- `agent-guide/06-planning-execution-rhythm.md`: segment planning, execution rhythm, target validation, failed planning, and staged moves.
-- `agent-guide/07-droplets-reservoirs-injection.md`: droplet creation/retargeting, reservoirs, injection, movement batch sizing, and overlap rules.
+- `agent-guide/06-planning-execution-rhythm.md`: segment planning, execution, waits, breakpoints, activation, and background planning.
+- `agent-guide/07-droplets-reservoirs-injection.md`: droplet creation/retargeting, reservoirs, injection, and reservoir sizing.
 - `agent-guide/08-reservoir-extraction.md`: reservoir extraction modes, parameters, batch workflow, and troubleshooting.
 - `agent-guide/09-execution-view-modes-diagnostics.md`: `whole_chip_camera`, `follow_droplets`, execution diagnostics, and executor/status checks.
 - `agent-guide/10-imaging-light-vision.md`: imaging, capture tools, lights, YOLO/vision, and saved-image discipline.
 - `agent-guide/11-temperature.md`: temperature tools, holds, routines, and thermal waits.
 - `agent-guide/12-faults-safety-stops.md`: safety stops, fault handling, and recovery boundaries.
+- `agent-guide/13-split-mix-merge-geometry.md`: primitive geometry, forced isometric reshaping, mixing clearance, merge layout, and failure semantics.
+- `agent-guide/14-routing-collisions-recovery.md`: target validation, SIPP reservations, staged parking/crossings, movement geometry, and routing recovery.

@@ -346,6 +346,8 @@ def get_controls_panel():
 
 def save_chip_to_file(chip, filename="chip.txt"):
     """Saves an ASCII representation of the chip matrix to a file."""
+    from droplogic.output_paths import output_path
+    filename = output_path("captures", filename, create_parent=True)
     with open(filename, "w") as f:
         for row in chip:
             # Join each row's digits with a space (or use another format)

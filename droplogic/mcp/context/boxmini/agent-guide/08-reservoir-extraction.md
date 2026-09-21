@@ -10,7 +10,7 @@ Extraction workflow:
 3. Plan the next extraction batch or single-droplet extraction only. Do not append several extraction batches before executing and inspecting the current batch. Reducing a batch size can reduce routing complexity, but it does not reduce the full-campaign reservoir capacity requirement.
 4. Inspect `plan_summary()`; if `planning_success=false`, do not execute. Change direction, use a larger reservoir, or adjust/increase the stagger/spacing. On BoxMini hardware, do not make a failed linear extraction fit by reducing row/column spacing below the droplet-scaled safe minimum.
 5. Execute the segment with `execute_segment_to_breakpoint(frame_number=null)`.
-6. If execution starts a background wait, call `execution_wait_status(wait_seconds=<recommended_wait_seconds>)` and repeat only if the timer returns `running=true`.
+6. In Dashboard, arm the returned `dashboard_operation` terminal event with `dashboard_wait_for_event` and end the turn. In MCP-only clients, call `execution_wait_status(wait_seconds=<recommended_wait_seconds>)` and repeat only if the timer returns `running=true`.
 7. Verify extracted droplets before routing unless the user explicitly requested unattended execution.
 
 Recovery after extraction:
@@ -30,7 +30,7 @@ Extraction parameters:
 
 Validation:
 - If execution used `whole_chip_camera`, do not run microscope/YOLO verification during movement. Pause, switch deliberately to `follow_droplets`/microscope, then verify.
-- Otherwise, verify extracted droplets with `verify_droplets` at the current executor frame. Always save verification frames by passing `save_frames_path` to a run-specific debug folder; in cockpit/dashboard mode this path may be added automatically, but still check `frame_files` in the result before trusting a failed check.
+- After execution pauses, verify extracted droplets with `verify_droplets(droplet_ids=[...])`, omitting `frame_idx` to select the last successfully applied frame. Do not pass the executor's `current_frame` (the next frame to execute) or the planned tail. Always save verification frames by passing `save_frames_path` to a run-specific debug folder; in cockpit/dashboard mode this path may be added automatically, but still check `frame_files` in the result before trusting a failed check.
 - Use up to `3` short checks for a newly extracted droplet before declaring it missing. If `frame_files` are missing/null or the user says they can see electrodes/droplets, treat the result as inconclusive and inspect saved frames or ask for confirmation instead of deleting logical droplets.
 - If found, mark the droplet valid and route it in a later segment.
 - If missing, delete that logical droplet or execute an explicit planned cleanup if the protocol defines one, then retry extraction.

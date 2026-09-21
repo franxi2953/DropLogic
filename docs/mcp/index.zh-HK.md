@@ -189,7 +189,7 @@ agents 可以輪詢 `visualizer_frame` 取得目前 frames。瀏覽器 client �
 
 | Tool | 用途 |
 | --- | --- |
-| `verify_droplets` | 檢查某個 plan frame 嘅液滴位置 |
+| `verify_droplets` | 預設檢查最後實際套用幀嘅液滴；亦可用 `expected_positions` 毋須計劃檢查指定位置。見[視覺同修正](../planning/advanced_drop/vision_and_correction.zh-HK.md) |
 | `detect_condensates` | 由目前 imaging setup 運行 condensate detection |
 
 冇 live imaging 時可以使用 debug mode。

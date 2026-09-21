@@ -242,7 +242,7 @@ Los agentes pueden consultar `visualizer_frame` para obtener frames actuales. Lo
 
 | Tool | Uso |
 | --- | --- |
-| `verify_droplets` | Comprueba posiciones de gotas en un frame del plan |
+| `verify_droplets` | Comprueba presencia en el último frame aplicado (por defecto) o en `expected_positions` sin plan; véase [visión y corrección](../planning/advanced_drop/vision_and_correction.es.md) |
 | `detect_condensates` | Ejecuta deteccion de condensados desde el setup de imagen |
 
 Modo debug sin imagen real:

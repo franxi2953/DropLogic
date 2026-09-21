@@ -293,8 +293,8 @@ class DroptiBotV1:
         env_path = os.environ.get("DROPLOGIC_FRONT_PANEL_TRACE_LOG")
         if env_path:
             candidates.append(Path(env_path))
-        repo_root = Path(__file__).resolve().parents[5]
-        candidates.append(repo_root / "runs" / "eq2013_sdk_probe" / "test_sdk_clean" / "front_panel_trace.log")
+        from droplogic.output_paths import output_path
+        candidates.append(output_path("logs", "front_panel_trace.log"))
         for candidate in candidates:
             candidate = candidate.expanduser()
             if not candidate.is_absolute():
@@ -662,6 +662,9 @@ class DroptiBotV1:
         return None
 
     def _write_eq_ini(self, runtime_dir: Path) -> Path:
+        from droplogic.output_paths import output_path
+        runtime_dir = output_path("runtime", "front_panel")
+        runtime_dir.mkdir(parents=True, exist_ok=True)
         ini_path = runtime_dir / "EQ2008_Dll_Set.ini"
         ini = (
             "[CONT]\r\n"
@@ -737,7 +740,8 @@ class DroptiBotV1:
 
     def _image_to_hbitmap(self, image: Image.Image):
         image = image.convert("1").resize((self.width, self.height))
-        runtime_dir = self._dll_runtime_dir or Path.cwd()
+        from droplogic.output_paths import output_path
+        runtime_dir = output_path("runtime", "front_panel")
         runtime_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             prefix="droptibot_frame_",

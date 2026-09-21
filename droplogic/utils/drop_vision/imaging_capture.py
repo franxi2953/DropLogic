@@ -64,7 +64,7 @@ def _set_light_master(system, on: bool) -> bool:
         return False
 
 
-def _wait_for_hardware_queue(system, timeout: float = 10.0, poll: float = 0.05) -> bool:
+def _wait_for_hardware_queue(system, timeout: float = 10.0, poll: float = 0.05, started_at=None) -> bool:
     """Wait until queued hardware commands have had time to land."""
     get_queue_status = getattr(system, "get_queue_status", None)
     if get_queue_status is None:
@@ -72,7 +72,7 @@ def _wait_for_hardware_queue(system, timeout: float = 10.0, poll: float = 0.05) 
         return True
 
     deadline = time.monotonic() + max(0.0, float(timeout))
-    started_at = time.time()
+    started_at = time.time() if started_at is None else started_at
     while True:
         try:
             status = get_queue_status()
@@ -172,6 +172,7 @@ def configure_capture_channel(
     if not (hasattr(system, "microscope") and system.microscope is not None):
         return
 
+    started_at = time.time()
     if coaxial_intensity > 0 or ring_intensity > 0:
         _set_light_master(system, True)
 
@@ -185,7 +186,7 @@ def configure_capture_channel(
     time.sleep(frame_wait)
     system.update_state("light_settings.coaxial_intensity", coaxial_intensity)
     system.update_state("light_settings.ring_intensity", ring_intensity)
-    if not _wait_for_hardware_queue(system, timeout=queue_timeout):
+    if not _wait_for_hardware_queue(system, timeout=queue_timeout, started_at=started_at):
         raise RuntimeError(
             "Timed out or failed while applying microscope/light capture settings"
         )
@@ -234,6 +235,7 @@ def capture_channel_frame(
     mode: str = "brightfield",
     use_streamer: bool = True,
     queue_timeout: float = 10.0,
+    capture_metadata: Optional[dict] = None,
 ) -> Optional[np.ndarray]:
     """
     Capture one valid frame using a channel profile.
@@ -243,6 +245,13 @@ def capture_channel_frame(
     """
     if mode not in ("brightfield", "fluorescence"):
         raise ValueError(f"Unsupported capture mode: {mode}")
+
+    # Protocol measurements need exposure provenance. A cached streamer image
+    # or a silent switch to the whole-cartridge camera cannot provide it.
+    microscope = getattr(system, "microscope", None)
+    fresh_capture = getattr(microscope, "capture_fresh_frame", None)
+    if not callable(fresh_capture):
+        raise RuntimeError("Microscope does not support fresh acquisition. Update its camera adapter before retrying; no preview/fallback image was saved.")
 
     stabilization_wait = 1.0 if mode == "fluorescence" else frame_wait
     configure_capture_channel(
@@ -257,49 +266,43 @@ def capture_channel_frame(
         queue_timeout=queue_timeout,
     )
 
-    streamer = _get_streamer(system) if use_streamer else None
-    if use_streamer:
-        _ensure_streamer_started(streamer, frame_wait=frame_wait)
+    frame, evidence = fresh_capture(exposure_time, timeout_per_frame)
+    if frame is None or getattr(frame, "size", 0) == 0:
+        raise RuntimeError("Fresh microscope acquisition returned an empty image")
+    if capture_metadata is not None:
+        capture_metadata.update(evidence)
+    return frame
 
-    if streamer is not None and hasattr(streamer, "get_raw_frame"):
-        if mode == "brightfield":
-            warmup = streamer.get_raw_frame()
-            _wait_for_new_frames(
-                streamer,
-                warmup,
-                n=5,
-                timeout_per_frame=timeout_per_frame,
-                mode="brightfield",
-            )
-            for _ in range(3):
-                frame = _grab_valid_frame_from_streamer(streamer, mode="brightfield")
-                if frame is not None:
-                    return frame
-                time.sleep(0.2)
+
+def move_stage_for_capture(system, target, timeout=30.0, settle_seconds=0.5, initial_delay=0.0):
+    """Acknowledge the command, then require hardware arrival before imaging."""
+    stage = getattr(system, "xy_stage", None)
+    if stage is None or not callable(getattr(stage, "get_position", None)):
+        raise RuntimeError("Cannot verify stage arrival: hardware position readback is unavailable")
+    if not callable(getattr(system, "get_queue_status", None)):
+        raise RuntimeError("Cannot acknowledge stage command: hardware queue status is unavailable")
+    started = time.time()
+    deadline = time.monotonic() + timeout
+    if system.update_state("xy_stage.position", target) is False:
+        raise RuntimeError(f"Stage rejected capture position {target}")
+    if not _wait_for_hardware_queue(system, timeout=timeout, started_at=started):
+        raise RuntimeError(f"Stage command failed or timed out for capture position {target}; no photo taken")
+    time.sleep(max(0.0, initial_delay))
+    settled_since = None
+    actual = {}
+    while time.monotonic() < deadline:
+        actual = {axis: stage.get_position(axis) for axis in target}
+        arrived = all(
+            stage.is_motion_complete(axis) and actual[axis] is not None
+            and abs(float(actual[axis]) - float(position)) <= 2
+            for axis, position in target.items()
+        )
+        if arrived:
+            if settled_since is None:
+                settled_since = time.monotonic()
+            if time.monotonic() - settled_since >= max(0.0, settle_seconds):
+                return {"target": target, "actual": actual, "settled_unix": time.time()}
         else:
-            last_warmup = None
-            for _ in range(45):
-                time.sleep(0.1)
-                warmup_frame = streamer.get_raw_frame()
-                if warmup_frame is not None:
-                    last_warmup = warmup_frame
-
-            for _ in range(5):
-                time.sleep(0.5)
-                frame = streamer.get_raw_frame()
-                if frame is None:
-                    continue
-                if last_warmup is None or not np.array_equal(frame, last_warmup):
-                    total_px = frame.shape[0] * frame.shape[1]
-                    if frame.ndim == 3:
-                        non_black = np.sum(np.any(frame != 0, axis=-1))
-                    else:
-                        non_black = np.sum(frame != 0)
-                    if (non_black / total_px) * 100 > 0.001:
-                        return frame
-
-            frame = streamer.get_raw_frame()
-            if frame is not None and getattr(frame, "size", 0) > 0:
-                return frame
-
-    return _capture_direct_frame(system)
+            settled_since = None
+        time.sleep(0.05)
+    raise TimeoutError(f"Stage did not settle at {target}; actual={actual}. No photo taken. Check stage motion, then retry capture.")

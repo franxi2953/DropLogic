@@ -7,6 +7,7 @@ import sys
 import os
 import cv2
 import numpy as np
+from droplogic.output_paths import output_path as resolve_output
 
 # Add the DropLogic library root to the path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../../../')))
@@ -54,13 +55,13 @@ def test_condensate_detection():
                 if result.annotated_frame is not None:
                     print("✓ Annotated frame generated")
                     # Save the annotated image
-                    output_path = os.path.join(os.path.dirname(__file__), 'test_images', 'fam_direct_detection_nms.jpg')
+                    output_path = str(resolve_output("vision", 'fam_direct_detection_nms.jpg', create_parent=True))
                     cv2.imwrite(output_path, result.annotated_frame)
                     print(f"✓ Saved annotated image: {output_path}")
                     
                     # Increase brightness and save
                     brightened = cv2.convertScaleAbs(result.annotated_frame, alpha=1.5, beta=50)
-                    bright_output_path = os.path.join(os.path.dirname(__file__), 'test_images', 'fam_direct_detection_nms_bright.jpg')
+                    bright_output_path = str(resolve_output("vision", 'fam_direct_detection_nms_bright.jpg', create_parent=True))
                     cv2.imwrite(bright_output_path, brightened)
                     print(f"✓ Saved brightened image: {bright_output_path}")
             else:
@@ -74,13 +75,13 @@ def test_condensate_detection():
             result = detect_condensates(fam_frame, crop_droplet=False, draw_labels=False, nms_threshold=0.5)
             print(f"✓ Convenience function worked. Found {len(result.bounding_boxes)} condensates (after NMS)")
             if result.annotated_frame is not None:
-                output_path = os.path.join(os.path.dirname(__file__), 'test_images', 'fam_convenience_detection_nms.jpg')
+                output_path = str(resolve_output("vision", 'fam_convenience_detection_nms.jpg', create_parent=True))
                 cv2.imwrite(output_path, result.annotated_frame)
                 print(f"✓ Saved annotated image: {output_path}")
                 
                 # Increase brightness and save
                 brightened = cv2.convertScaleAbs(result.annotated_frame, alpha=1.5, beta=50)
-                bright_output_path = os.path.join(os.path.dirname(__file__), 'test_images', 'fam_convenience_detection_nms_bright.jpg')
+                bright_output_path = str(resolve_output("vision", 'fam_convenience_detection_nms_bright.jpg', create_parent=True))
                 cv2.imwrite(bright_output_path, brightened)
                 print(f"✓ Saved brightened image: {bright_output_path}")
         except Exception as e:
@@ -99,13 +100,13 @@ def test_condensate_detection():
             )
             print(f"✓ Cropped detection worked. Found {len(result.bounding_boxes)} condensates (after NMS)")
             if result.annotated_frame is not None:
-                output_path = os.path.join(os.path.dirname(__file__), 'test_images', 'fam_cropped_detection_nms.jpg')
+                output_path = str(resolve_output("vision", 'fam_cropped_detection_nms.jpg', create_parent=True))
                 cv2.imwrite(output_path, result.annotated_frame)
                 print(f"✓ Saved annotated image: {output_path}")
                 
                 # Increase brightness and save
                 brightened = cv2.convertScaleAbs(result.annotated_frame, alpha=1.5, beta=50)
-                bright_output_path = os.path.join(os.path.dirname(__file__), 'test_images', 'fam_cropped_detection_nms_bright.jpg')
+                bright_output_path = str(resolve_output("vision", 'fam_cropped_detection_nms_bright.jpg', create_parent=True))
                 cv2.imwrite(bright_output_path, brightened)
                 print(f"✓ Saved brightened image: {bright_output_path}")
         except Exception as e:
