@@ -64,7 +64,12 @@ def _set_light_master(system, on: bool) -> bool:
         return False
 
 
-def _wait_for_hardware_queue(system, timeout: float = 10.0, poll: float = 0.05, started_at=None) -> bool:
+def _wait_for_hardware_queue(
+    system,
+    timeout: float = 10.0,
+    poll: float = 0.05,
+    started_at=None,
+) -> bool:
     """Wait until queued hardware commands have had time to land."""
     get_queue_status = getattr(system, "get_queue_status", None)
     if get_queue_status is None:
@@ -186,7 +191,9 @@ def configure_capture_channel(
     time.sleep(frame_wait)
     system.update_state("light_settings.coaxial_intensity", coaxial_intensity)
     system.update_state("light_settings.ring_intensity", ring_intensity)
-    if not _wait_for_hardware_queue(system, timeout=queue_timeout, started_at=started_at):
+    if not _wait_for_hardware_queue(
+        system, timeout=queue_timeout, started_at=started_at
+    ):
         raise RuntimeError(
             "Timed out or failed while applying microscope/light capture settings"
         )
@@ -246,12 +253,13 @@ def capture_channel_frame(
     if mode not in ("brightfield", "fluorescence"):
         raise ValueError(f"Unsupported capture mode: {mode}")
 
-    # Protocol measurements need exposure provenance. A cached streamer image
-    # or a silent switch to the whole-cartridge camera cannot provide it.
     microscope = getattr(system, "microscope", None)
     fresh_capture = getattr(microscope, "capture_fresh_frame", None)
     if not callable(fresh_capture):
-        raise RuntimeError("Microscope does not support fresh acquisition. Update its camera adapter before retrying; no preview/fallback image was saved.")
+        raise RuntimeError(
+            "Microscope does not support fresh acquisition. Update its camera "
+            "adapter before retrying; no preview/fallback image was saved."
+        )
 
     stabilization_wait = 1.0 if mode == "fluorescence" else frame_wait
     configure_capture_channel(
@@ -274,26 +282,42 @@ def capture_channel_frame(
     return frame
 
 
-def move_stage_for_capture(system, target, timeout=30.0, settle_seconds=0.5, initial_delay=0.0):
-    """Acknowledge the command, then require hardware arrival before imaging."""
+def move_stage_for_capture(
+    system,
+    target,
+    timeout=30.0,
+    settle_seconds=0.5,
+    initial_delay=0.0,
+):
+    """Acknowledge a stage command, then require verified settled arrival."""
     stage = getattr(system, "xy_stage", None)
     if stage is None or not callable(getattr(stage, "get_position", None)):
-        raise RuntimeError("Cannot verify stage arrival: hardware position readback is unavailable")
+        raise RuntimeError(
+            "Cannot verify stage arrival: hardware position readback is unavailable"
+        )
     if not callable(getattr(system, "get_queue_status", None)):
-        raise RuntimeError("Cannot acknowledge stage command: hardware queue status is unavailable")
+        raise RuntimeError(
+            "Cannot acknowledge stage command: hardware queue status is unavailable"
+        )
     started = time.time()
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + max(0.0, float(timeout))
     if system.update_state("xy_stage.position", target) is False:
         raise RuntimeError(f"Stage rejected capture position {target}")
-    if not _wait_for_hardware_queue(system, timeout=timeout, started_at=started):
-        raise RuntimeError(f"Stage command failed or timed out for capture position {target}; no photo taken")
+    if not _wait_for_hardware_queue(
+        system, timeout=timeout, started_at=started
+    ):
+        raise RuntimeError(
+            f"Stage command failed or timed out for capture position {target}; "
+            "no photo taken"
+        )
     time.sleep(max(0.0, initial_delay))
     settled_since = None
     actual = {}
     while time.monotonic() < deadline:
         actual = {axis: stage.get_position(axis) for axis in target}
         arrived = all(
-            stage.is_motion_complete(axis) and actual[axis] is not None
+            stage.is_motion_complete(axis)
+            and actual[axis] is not None
             and abs(float(actual[axis]) - float(position)) <= 2
             for axis, position in target.items()
         )
@@ -301,8 +325,15 @@ def move_stage_for_capture(system, target, timeout=30.0, settle_seconds=0.5, ini
             if settled_since is None:
                 settled_since = time.monotonic()
             if time.monotonic() - settled_since >= max(0.0, settle_seconds):
-                return {"target": target, "actual": actual, "settled_unix": time.time()}
+                return {
+                    "target": target,
+                    "actual": actual,
+                    "settled_unix": time.time(),
+                }
         else:
             settled_since = None
         time.sleep(0.05)
-    raise TimeoutError(f"Stage did not settle at {target}; actual={actual}. No photo taken. Check stage motion, then retry capture.")
+    raise TimeoutError(
+        f"Stage did not settle at {target}; actual={actual}. No photo taken. "
+        "Check stage motion, then retry capture."
+    )

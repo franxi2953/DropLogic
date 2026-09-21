@@ -1,0 +1,28 @@
+## Split, Mix, And Merge Geometry
+These primitives only update the logical plan. Inspect the primitive result, including its embedded plan summary; do not make a redundant `plan_summary()` call unless required evidence is missing or ambiguous. Treat `ok=false`, `primitive_validation.ok=false`, `result=null`, or `planning_success=false` as failure: do not execute, continue, or use it as completion evidence.
+
+State integrity:
+- `plan_activation_frame` holds exactly the droplets already active in the latest frame. Its `event_data`, including `event_data.droplet_ids`, is metadata; it cannot select or reactivate inactive droplets.
+- Split, mix, and merge must preserve every unrelated active droplet in every generated frame. If a primitive unexpectedly omits one, treat the plan as corrupt. Do not try to restore it with `plan_activation_frame`.
+- Never delete and recreate an executed liquid-bearing product merely to repair geometry. Move or reshape it through supported primitives; delete only when the operator explicitly abandons that liquid or no safe alternative exists.
+
+Isometric split:
+- `plan_isometric_split` requires a rectangular footprint that can be recursively bisected into two equal coherent rectangles along every requested axis.
+- Each item in `steps` is one non-zero axis-aligned `[row_delta, col_delta]`. One item performs one 1-to-2 split; two items recursively produce four children. Do not encode two child directions as separate opposing steps.
+- An incompatibility error reports the relative shape, electrode count, bounding box, failing step/axis, required divisibility, and compatible same-electrode rectangle dimensions.
+- When compatible dimensions are offered and there is clear space, retry once with `force_isometric_shape=true`. It chooses the nearest safe same-electrode rectangle, appends an explicit `reshape_isometric` frame, and then splits. Inspect the reshape before execution. It fails without mutation if every placement is out of bounds, forbidden, or blocked by another droplet or vital space.
+- If no compatible rectangle exists, change the recursive axes or form a compatible rectangle upstream with `plan_merge(forced_width=..., forced_height=...)`; do not loop over equivalent `steps` encodings.
+
+Mixing:
+- Both `plan_mix(mode="split_recombine")` and `plan_mix(mode="2d_loop")` require free electrodes around the target throughout every intermediate frame. A legal final position can still fail because another active body or `vital_space` blocks the split strokes or 2-D corridor.
+- Use reported blocker ids and geometry as the cause. Move blockers to open parking positions or choose a larger clear `mixing_area_size`, execute that space-making segment, then retry with changed arguments. Do not delete blockers or repeat the identical call.
+- `split_recombine` additionally requires a symmetric recursively splittable rectangle. For a non-symmetric product, use `mode="2d_loop"`; when the intent is visible motion rather than mixing, use staged cardinal `plan_move` segments instead.
+- A 2-D loop does not bypass collisions. Every intermediate body and vital-space footprint must remain clear.
+
+Merge:
+- Move non-merge droplets away from the merge target first. Prefer an open hub roughly 4-8 electrodes from nearby droplets, then execute the merge before mixing or final routing.
+- A default merged product can be compact but non-rectangular. If it will later be split isometrically, request compatible dimensions before executing the merge, for example `forced_width=4, forced_height=2` for eight electrodes.
+- If `primitive_validation.merge_target_validation` fails, move its `blocker_parking_suggestions` first. Otherwise retry with `suggested_target.retry_arguments` when present, falling back to `suggested_target.target` only when retry arguments are absent.
+- A successful merge returns the merged droplet id. Merged-away inputs can remain in `droplets_summary()` as history, but `active=false` and absence from `plan.active_droplet_ids` mean they are not planning candidates.
+
+After any failed split, mix, or merge, refresh `execution_status_summary(include_droplets=true, include_plan=true)` and reason from the last executed frame. An unexecuted failed plan is not physical position evidence. Load `agent-guide/14-routing-collisions-recovery.md` when blockers must be moved or routing must be repaired.

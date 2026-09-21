@@ -30,7 +30,6 @@ def _redirect_prints_to_stderr() -> None:
 _redirect_prints_to_stderr()
 
 from .runtime import DropLogicMCPRuntime
-from .tool_results import capture_result_for_agent
 
 
 @contextlib.contextmanager
@@ -250,7 +249,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         log_level: Optional[str] = None,
         reset_matrix: bool = False,
     ) -> Dict[str, Any]:
-        """Initialize simulator, dmlite or boxmini and restore the last saved experiment paused. reset_matrix=true starts fresh instead."""
+        """Load simulator, dmlite, or boxmini into the MCP runtime."""
         return _runtime_call(
             runtime.load_system,
             system,
@@ -636,12 +635,14 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         wait_before_check: float = 0.5,
         wait_after_check: float = 0.5,
     ) -> Dict[str, Any]:
-        """Save fresh microscope images at each droplet using saved channel presets (e.g. FAM). Positioning and exposure waits are automatic.
+        """Move to droplets and save verified fresh microscope images.
 
-        If output_dir is omitted or relative, images are saved under the managed
-        DropLogic capture directory instead of the repository root.
+        Channel strings like FAM resolve current saved imaging presets. Capture
+        starts only after stage arrival and settling are confirmed, then waits
+        for a complete post-preset exposure. If output_dir is omitted or
+        relative, images are saved under the managed DropLogic capture directory.
         """
-        result = _runtime_call(
+        return _runtime_call(
             runtime.capture_droplet_images,
             droplet_ids=droplet_ids,
             channels=channels,
@@ -655,7 +656,6 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             wait_before_check=wait_before_check,
             wait_after_check=wait_after_check,
         )
-        return capture_result_for_agent(result)
 
     @mcp.tool()
     def temperature_hold(
@@ -666,8 +666,14 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         sample_interval_seconds: float = 5.0,
         require_settle: bool = False,
         max_samples: int = 20,
+        hold_policy: str = "timed_capture",
     ) -> Dict[str, Any]:
-        """Set temperature and hold/wait with compact sampled feedback."""
+        """Set and hold temperature with compact sampled feedback.
+
+        hold_policy='timed_capture' keeps the requested schedule and reports
+        tolerance excursions; 'stable' resets the continuous hold interval on
+        excursions and is appropriate when stability matters more than timing.
+        """
         return _runtime_call(
             runtime.temperature_hold,
             target_c=target_c,
@@ -677,6 +683,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             sample_interval_seconds=sample_interval_seconds,
             require_settle=require_settle,
             max_samples=max_samples,
+            hold_policy=hold_policy,
         )
 
     @mcp.tool()
@@ -688,6 +695,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         require_settle: bool = True,
         max_samples_per_step: int = 20,
         stop_on_error: bool = True,
+        hold_policy: str = "stable",
     ) -> Dict[str, Any]:
         """Start a background temperature routine; poll status separately."""
         return _runtime_call(
@@ -699,6 +707,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             require_settle=require_settle,
             max_samples_per_step=max_samples_per_step,
             stop_on_error=stop_on_error,
+            hold_policy=hold_policy,
         )
 
     @mcp.tool()
@@ -729,6 +738,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         sample_interval_seconds: float = 5.0,
         require_settle: bool = True,
         max_samples_per_step: int = 20,
+        hold_policy: str = "stable",
         stop_on_error: bool = True,
         metadata: Optional[Dict[str, Any]] = None,
         capture_source: str = "pause_streamer",
@@ -738,11 +748,13 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         wait_before_check: float = 0.5,
         wait_after_check: float = 0.5,
     ) -> Dict[str, Any]:
-        """Run a background melting curve and capture an image after every temperature step.
+        """Run a background melting curve and capture a fresh image after every step.
 
         Use capture_mode='droplets' with channels like ['FAM'] for per-droplet
         fluorescence from saved presets, or capture_mode='whole_chip_camera' for
-        fixed whole-cartridge overview photos.
+        fixed whole-cartridge overview photos. hold_policy='stable' requires a
+        continuous in-tolerance hold before capture; 'timed_capture' preserves
+        schedule and reports excursions in the result.
         """
         return _runtime_call(
             runtime.start_melting_curve_capture,
@@ -762,6 +774,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             sample_interval_seconds=sample_interval_seconds,
             require_settle=require_settle,
             max_samples_per_step=max_samples_per_step,
+            hold_policy=hold_policy,
             stop_on_error=stop_on_error,
             metadata=metadata,
             capture_source=capture_source,
@@ -868,7 +881,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         event_type: str = "activation",
         event_data: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Plan one activation frame for current droplets; does not execute hardware."""
+        """Hold currently active droplets for one frame. event_data is metadata only and cannot reactivate inactive droplets."""
         return _runtime_call(
             runtime.plan_activation_frame,
             event_type=event_type,
@@ -944,37 +957,34 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         droplet_id: int,
         steps: List[List[int]],
         simultaneous: bool = True,
-        force_isometric: bool = False,
         new_droplet_id: Optional[int] = None,
         event_id: Optional[str] = None,
         remove_duplicate_frames: bool = False,
+        force_isometric_shape: bool = False,
         background: bool = False,
     ) -> Dict[str, Any]:
-        """Plan recursive equal splits; this does not execute hardware.
+        """Plan an isometric split; does not execute hardware.
 
-        ``steps`` is a non-empty sequence of relative ``[d_row, d_col]``
-        displacement vectors, not absolute child destinations. Each vector must
-        contain exactly one non-zero axis and creates one split generation, so
-        N steps create 2^N final children. Example: ``[[0, 4]]`` makes two
-        children and separates them horizontally by symmetric relative motion.
-
-        The source must be a rectangle that can be bisected equally along every
-        requested axis. If it is not, the tool fails verbosely with its current
-        shape and exact retry arguments. Set ``force_isometric=true`` to reshape
-        it around its current centre to the closest recursively bisectable
-        rectangle while preserving electrode count. Forced reshaping still
-        fails if it would leave matrix bounds, touch blocked electrodes, collide
-        with another droplet, or violate either droplet's vital space.
+        The source and every recursive child must be a symmetric rectangular
+        footprint that can be bisected equally along the requested axis. Each
+        steps item is one non-zero axis-aligned [row_delta, col_delta]
+        displacement and one bisection, not a pair of opposing child vectors.
+        Invalid geometry fails before changing the plan or droplet state and
+        reports the failing recursive step, full source shape, required axis
+        divisibility, and compatible same-electrode rectangles. Set
+        force_isometric_shape=true to append an explicit reshape frame using
+        the nearest collision-free compatible rectangle before splitting. The
+        reshape preserves electrode count and never adds/removes liquid volume.
         """
         return _runtime_call(
             runtime.plan_isometric_split,
             droplet_id=droplet_id,
             steps=steps,
             simultaneous=simultaneous,
-            force_isometric=force_isometric,
             new_droplet_id=new_droplet_id,
             event_id=event_id,
             remove_duplicate_frames=remove_duplicate_frames,
+            force_isometric_shape=force_isometric_shape,
             background=background,
         )
 
@@ -989,17 +999,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         remove_duplicate_frames: bool = False,
         background: bool = False,
     ) -> Dict[str, Any]:
-        """Plan droplet mixing; does not execute hardware.
-
-        Both ``2d_loop`` and ``split_recombine`` require clear space around
-        the source. The complete 2D loop is validated against every other
-        active droplet footprint and both droplets' ``vital_space`` before
-        frames are created; inactive parent IDs already consumed by a merge or
-        split are ignored. On collision the tool fails with the active blocker,
-        first conflicting path step, and a recommendation to move droplets
-        apart before retrying. Do not delete a liquid-bearing droplet merely to
-        create mixing space.
-        """
+        """Plan droplet mixing; does not execute hardware."""
         return _runtime_call(
             runtime.plan_mix,
             droplet_id=droplet_id,
@@ -1080,26 +1080,12 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
 
     @mcp.tool()
     def verify_droplets(
-        frame_idx: Optional[int] = None,
+        frame_idx: int,
         droplet_ids: Optional[List[int]] = None,
         save_frames_path: Optional[str] = None,
         debug: bool = False,
-        expected_positions: Optional[Dict[str, List[int]]] = None,
     ) -> Dict[str, Any]:
-        """Check droplet presence with microscope/YOLO while execution is paused.
-
-        Omit frame_idx to inspect the last successfully applied frame, optionally
-        selecting droplet_ids=[7]. Without an applied plan, provide registered
-        droplets' top-left positions: expected_positions={"7": [60, 60]}.
-        Do not combine expected_positions and frame_idx. Explicit frame_idx
-        refers to the applied plan; future/unapplied frames are rejected. Older
-        indices inspect live liquid at historical coordinates, not old images.
-        This moves the stage and changes imaging; pause whole-chip overview first.
-        debug=True returns simulated evidence, not YOLO observations.
-
-        Omit droplet_ids to inspect all active/resolved targets. Returns per-ID
-        validation_results, frame_files, stage_movements, resolved frame_idx,
-        position_source, expected_positions, and simulated.
+        """Verify droplet positions for a plan frame.
 
         Pass save_frames_path to save one brightfield debug image per checked
         droplet; failed checks without saved frames should be treated as
@@ -1112,7 +1098,6 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             droplet_ids=droplet_ids,
             save_frames_path=save_frames_path,
             debug=debug,
-            expected_positions=expected_positions,
         )
 
     @mcp.tool()
@@ -1208,38 +1193,13 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
 
     @mcp.tool()
     def plan_summary() -> Dict[str, Any]:
-        """Return a compact summary of the current AdvancedDrop plan."""
+        """Return the current plan summary for explicit inspection or debugging. Planning tools already embed this summary; do not call this redundantly after a clear planning result."""
         return _runtime_call(runtime.plan_summary)
 
     @mcp.tool()
     def save_protocol(output_path: str) -> Dict[str, Any]:
         """Save current plan and droplets to a pickle protocol file."""
         return _runtime_call(runtime.save_protocol, output_path)
-
-    @mcp.tool()
-    def pause_melting_curve_capture() -> Dict[str, Any]:
-        """Pause melting after the current step finishes. Wait for paused=true before saving a checkpoint."""
-        return _runtime_call(runtime.pause_melting_curve_capture)
-
-    @mcp.tool()
-    def resume_melting_curve_capture() -> Dict[str, Any]:
-        """Resume a paused/restored melting routine. Completed steps are kept; an unfinished step repeats its hold."""
-        return _runtime_call(runtime.resume_melting_curve_capture)
-
-    @mcp.tool()
-    def save_runtime_checkpoint(output_path: str) -> Dict[str, Any]:
-        """Save the experiment for continuation after restart. Pause execution and melting first; restart only after saving succeeds."""
-        return _runtime_call(runtime.save_runtime_checkpoint, output_path)
-
-    @mcp.tool()
-    def restore_runtime_checkpoint(input_path: str) -> Dict[str, Any]:
-        """Apply an exported experiment's hardware settings and restore its plan paused."""
-        return _runtime_call(runtime.restore_runtime_checkpoint, input_path)
-
-    @mcp.tool()
-    def restore_latest_experiment() -> Dict[str, Any]:
-        """Retry restoration of the last saved experiment after resolving a hardware error. load_system normally restores it automatically."""
-        return _runtime_call(runtime.restore_latest_experiment)
 
     @mcp.tool()
     def start_plan(

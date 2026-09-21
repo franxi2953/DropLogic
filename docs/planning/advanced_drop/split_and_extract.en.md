@@ -153,6 +153,7 @@ new_ids = ad.isometric_split(
     steps=[(0, 8), (8, 0), (0, 4), (4, 0)],
     simultaneous=True,
     new_droplet_id=2,
+    force_isometric_shape=False,
 )
 ```
 
@@ -170,6 +171,39 @@ Arguments:
 - `new_droplet_id`: optional first new ID.
 - `event_id`: optional event label for the plan.
 - `remove_duplicate_frames`: trim repeated frames after extension.
+- `force_isometric_shape`: opt-in recovery for incompatible geometry. When
+  `True`, reshape the source to the nearest collision-free rectangle that has
+  the same electrode count and supports every requested recursive split axis,
+  then append the split. The reshape is recorded as an explicit
+  `reshape_isometric` frame.
+
+Each `steps` item is one axis-aligned displacement and one recursive
+bisection. The source and every intermediate branch must be a rectangle that
+divides into two equal coherent rectangles along that step's axis. If a merged
+product will be split later, create it with compatible `forced_width` and
+`forced_height`; the default compact merge shape may be non-rectangular.
+
+When a source is incompatible, the error reports its exact footprint, bounding
+box, failing recursive step and axis, required divisibility, compatible
+same-electrode rectangles, and any placement blockers. If compatible geometry
+exists, the MCP retry is:
+
+```python
+plan_isometric_split(
+    droplet_id=8,
+    steps=[[0, 4]],
+    new_droplet_id=9,
+    force_isometric_shape=True,
+)
+```
+
+This recovery preserves electrode count; it never adds or removes presumed
+liquid volume. It fails without changing the plan or droplet when no compatible
+rectangle exists or every placement is outside the matrix, forbidden, or
+blocked by another active droplet or its `vital_space`. For a non-symmetric
+product whose intent is mixing rather than physical division, use
+`mix(mode="2d_loop")`; for a cross-shaped motion path, use ordinary cardinal
+move segments.
 
 ## Common Failure Cases
 
@@ -177,6 +211,7 @@ Arguments:
 - `steps` would place new droplets outside the matrix.
 - The extracted droplet overlaps the reservoir.
 - The source droplet does not have enough electrodes for the requested split.
+- The source or an intermediate branch is non-rectangular or cannot be bisected equally along the requested axis. This is rejected before the plan or droplet state is changed.
 - The surrounding area is too constrained for separation movement.
 
 ## References

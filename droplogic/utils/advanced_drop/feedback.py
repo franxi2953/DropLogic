@@ -32,6 +32,7 @@ class DropletPositionValidator:
     BRIGHTFIELD_STANDARD_GAIN = 12
     BRIGHTFIELD_STANDARD_COAXIAL = 4
     BRIGHTFIELD_STANDARD_RING = 0
+    BRIGHTFIELD_STANDARD_LIGHT_ON = True
     BRIGHTFIELD_STANDARD_SETTLE_SECONDS = 0.2
     BRIGHTFIELD_STANDARD_WARMUP_TIMEOUT_SECONDS = 3.0
     BRIGHTFIELD_STANDARD_WARMUP_FRAMES = 3
@@ -123,49 +124,25 @@ class DropletPositionValidator:
                             frame_idx: int = 0,
                             droplet_ids: Optional[List[int]] = None,
                             move_stage: bool = True,
-                            save_frames_path: Optional[str] = None,
-                            plan: Optional[DropletPlan] = None) -> Tuple[Dict[int, bool], Dict[int, Optional[str]]]:
-        """Executor-level check immediately after a frame is applied.
-
-        The executor supplies its actual executing plan. This lower-level helper
-        intentionally does not require paused execution; user/MCP calls should
-        use AdvancedDrop.verify_droplets() for applied-frame resolution and guards.
+                            save_frames_path: Optional[str] = None) -> Tuple[Dict[int, bool], Dict[int, Optional[str]]]:
         """
-        if plan is None:
-            plan = self.advanced_drop.plan if self.advanced_drop else getattr(self.system_context.advanced_drop, 'plan', None)
+        """
+        # Always use the bound DropSystem's advanced_drop plan and droplets
+        plan = self.advanced_drop.plan if self.advanced_drop else getattr(self.system_context.advanced_drop, 'plan', None)
         self.droplets = getattr(self.system_context.advanced_drop, 'droplets', None)
         if plan is None:
             raise ValueError("DropSystem provided but no advanced_drop.plan found on it")
-        if frame_idx < 0 or frame_idx >= len(plan.frames):
-            raise ValueError(f"Verification frame {frame_idx} is outside the executing plan.")
-        active_frames = getattr(plan, "active_droplets_per_frame", None) or []
-        active_ids = active_frames[frame_idx] if frame_idx < len(active_frames) else None
-        if droplet_ids is None:
-            # Old trajectories can remain after a merge/split. An explicit empty
-            # active list is authoritative and must not trigger old-ID checks.
-            droplet_ids = active_ids if active_ids is not None else [
-                did for did, traj in plan.droplet_trajectories.items()
-                if len(traj) > frame_idx and traj[frame_idx] is not None
-            ]
-
-        positions = {}
-        for did in droplet_ids:
-            trajectory = plan.droplet_trajectories.get(did)
-            is_active = active_ids is None or did in active_ids
-            positions[did] = trajectory[frame_idx] if is_active and trajectory is not None and frame_idx < len(trajectory) else None
-        return self.validate_positions(positions, frame_idx, move_stage, save_frames_path)
-
-    def validate_positions(self, positions, frame_idx=None, move_stage=True,
-                           save_frames_path=None, droplets=None):
-        """Inspect explicit top-left electrode positions using the usual vision pipeline."""
         if self.stage is None or self.camera is None or self.streamer is None:
             raise ValueError("Hardware auto-detection failed. Check that DropSystem has xy_stage, camera/microscope, and streamer visualizer.")
+
+        # Determine which droplets to check. If we have an DropSystem use its droplets list.
+        if droplet_ids is None:
+            # Check all droplets that have trajectories up to this frame
+            droplet_ids = [did for did, traj in plan.droplet_trajectories.items() if len(traj) > frame_idx]
+
         results = {}
         frame_files = {}
         self.last_stage_movements = []
-
-        if not positions:
-            return results, frame_files
 
         if save_frames_path:
             from droplogic.output_paths import output_path
@@ -174,12 +151,16 @@ class DropletPositionValidator:
         try:
             self._ensure_brightfield_standard_setup()
 
-            for droplet_id, expected_position in positions.items():
-                if expected_position is None:
+            for droplet_id in droplet_ids:
+                trajectory = plan.droplet_trajectories.get(droplet_id)
+                if trajectory is None or len(trajectory) <= frame_idx:
                     self.logger.warning(f"No trajectory for droplet {droplet_id} at frame {frame_idx}")
                     results[droplet_id] = False
                     frame_files[droplet_id] = None
                     continue
+
+                # Get expected position for this frame
+                expected_position = trajectory[frame_idx]
 
                 # Generate frame filename if saving is requested
                 frame_filename = None
@@ -194,7 +175,6 @@ class DropletPositionValidator:
                     expected_position,
                     move_stage,
                     frame_filename,
-                    droplets=droplets,
                 )
                 results[droplet_id] = found
                 frame_files[droplet_id] = saved_frame
@@ -212,37 +192,58 @@ class DropletPositionValidator:
     # methods have been removed to avoid accidental validation of unrelated plans.
 
     def _resolve_brightfield_standard_settings(self) -> Dict[str, object]:
-        """Return the brightfield verification settings, allowing system overrides."""
+        """Return the saved Brightfield preset, allowing explicit test overrides."""
+        state = getattr(self.system_context, "state", {}) or {}
+        preset = (
+            state.get("presets", {})
+            .get("imaging", {})
+            .get("microscope_brightfield", {})
+            if isinstance(state, dict)
+            else {}
+        )
+        microscope = dict(preset.get("microscope_settings") or {})
+        light = dict(preset.get("light_settings") or {})
+        preset_coaxial = light.get("coaxial_intensity", self.BRIGHTFIELD_STANDARD_COAXIAL)
+        preset_ring = light.get("ring_intensity", self.BRIGHTFIELD_STANDARD_RING)
+        preset_light_on = light.get(
+            "light_on",
+            bool(int(preset_coaxial or 0) or int(preset_ring or 0)),
+        )
         return {
             "microscope_settings.current_channel": getattr(
                 self.system_context,
                 "verification_brightfield_channel",
-                self.BRIGHTFIELD_STANDARD_CHANNEL,
+                preset.get("channel", self.BRIGHTFIELD_STANDARD_CHANNEL),
             ),
             "microscope_settings.auto_exposure": getattr(
                 self.system_context,
                 "verification_brightfield_auto_exposure",
-                self.BRIGHTFIELD_STANDARD_AUTO_EXPOSURE,
+                microscope.get("auto_exposure", self.BRIGHTFIELD_STANDARD_AUTO_EXPOSURE),
             ),
             "microscope_settings.exposure_time": getattr(
                 self.system_context,
                 "verification_brightfield_exposure_time",
-                self.BRIGHTFIELD_STANDARD_EXPOSURE_US,
+                microscope.get("exposure_time", self.BRIGHTFIELD_STANDARD_EXPOSURE_US),
             ),
             "microscope_settings.gain": getattr(
                 self.system_context,
                 "verification_brightfield_gain",
-                self.BRIGHTFIELD_STANDARD_GAIN,
+                microscope.get("gain", self.BRIGHTFIELD_STANDARD_GAIN),
             ),
             "light_settings.coaxial_intensity": getattr(
                 self.system_context,
                 "verification_brightfield_coaxial_intensity",
-                self.BRIGHTFIELD_STANDARD_COAXIAL,
+                preset_coaxial,
             ),
             "light_settings.ring_intensity": getattr(
                 self.system_context,
                 "verification_brightfield_ring_intensity",
-                self.BRIGHTFIELD_STANDARD_RING,
+                preset_ring,
+            ),
+            "light_settings.light_on": getattr(
+                self.system_context,
+                "verification_brightfield_light_on",
+                preset_light_on if preset_light_on is not None else self.BRIGHTFIELD_STANDARD_LIGHT_ON,
             ),
         }
 
@@ -258,6 +259,7 @@ class DropletPositionValidator:
             "microscope_settings.gain": microscope_settings.get("gain"),
             "light_settings.coaxial_intensity": light_settings.get("coaxial_intensity"),
             "light_settings.ring_intensity": light_settings.get("ring_intensity"),
+            "light_settings.light_on": light_settings.get("light_on"),
         }
 
     def _restore_brightfield_standard_setup(self, settings: Optional[Dict[str, object]]) -> None:
@@ -271,6 +273,7 @@ class DropletPositionValidator:
 
         changed_keys = []
         ordered_keys = [
+            "light_settings.light_on",
             "microscope_settings.current_channel",
             "microscope_settings.auto_exposure",
             "microscope_settings.exposure_time",
@@ -328,6 +331,7 @@ class DropletPositionValidator:
             "microscope_settings.auto_exposure": microscope_settings.get("auto_exposure"),
             "microscope_settings.exposure_time": microscope_settings.get("exposure_time"),
             "microscope_settings.gain": microscope_settings.get("gain"),
+            "light_settings.light_on": light_settings.get("light_on"),
             "light_settings.coaxial_intensity": light_settings.get("coaxial_intensity"),
             "light_settings.ring_intensity": light_settings.get("ring_intensity"),
         }
@@ -397,15 +401,12 @@ class DropletPositionValidator:
             "verify_droplets brightfield warm-up timed out; continuing with the latest available frame"
         )
 
-    def _check_droplet_at_position(self, droplet_id: int, electrode_pos: Tuple[int, int], move_stage: bool = True, save_frame_path: Optional[str] = None, droplets=None) -> Tuple[bool, Optional[str]]:
+    def _check_droplet_at_position(self, droplet_id: int, electrode_pos: Tuple[int, int], move_stage: bool = True, save_frame_path: Optional[str] = None) -> Tuple[bool, Optional[str]]:
         """Check if there's a droplet at a specific electrode position by moving to its center."""
         try:
             # Calculate the center of the droplet at this position
             # We need to get the droplet object to know its shape
-            stage_coords = calculate_droplet_center(
-                droplet_id, electrode_pos,
-                self.advanced_drop.droplets if droplets is None else droplets, self.logger,
-            )
+            stage_coords = calculate_droplet_center(droplet_id, electrode_pos, self.advanced_drop.droplets, self.logger)
             # Move stage to droplet center position using update_state queuing system
             if move_stage:
                 move_started_at = time.time()

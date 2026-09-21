@@ -115,6 +115,7 @@
                     "gain": 0
                 },
                 "light_settings": {
+                    "light_on": true,
                     "coaxial_intensity": 30,
                     "ring_intensity": 0
                 },
@@ -129,6 +130,7 @@
                     "gain": 12
                 },
                 "light_settings": {
+                    "light_on": true,
                     "coaxial_intensity": 99,
                     "ring_intensity": 0
                 },

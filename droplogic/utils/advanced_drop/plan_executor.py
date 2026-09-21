@@ -1757,7 +1757,7 @@ class PlanExecutor:
         """Handle position verification."""
         if self.validator and hasattr(self.validator, 'validate_sipp_frame'):
             try:
-                verification = self.validator.validate_sipp_frame(frame_idx=frame_idx, plan=self.current_plan)
+                verification = self.validator.validate_sipp_frame(frame_idx=frame_idx)
                 logger.debug(f"Verification at frame {frame_idx}: {verification}")
             except Exception as e:
                 logger.warning(f"Verification failed at frame {frame_idx}: {e}")

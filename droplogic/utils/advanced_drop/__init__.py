@@ -12,8 +12,6 @@ Key Features:
 - Integration with DropSystem hardware systems
 """
 import time
-from contextlib import nullcontext
-from numbers import Integral
 import numpy as np
 from .move import move
 from .feedback import DropletPositionValidator
@@ -1271,7 +1269,7 @@ class AdvancedDrop:
     def isometric_split(self, droplet_id: int, steps: List[Tuple[int, int]],
                         simultaneous: bool = True, new_droplet_id: Optional[int] = None,
                         event_id: Optional[str] = None, remove_duplicate_frames: bool = False,
-                        force_isometric: bool = False):
+                        force_isometric_shape: bool = False):
         """
         Split a droplet into subdroplets of equal size with sequential symmetric displacement.
 
@@ -1284,9 +1282,9 @@ class AdvancedDrop:
                            If False, subdroplets within each step move sequentially.
             new_droplet_id: ID for the first new subdroplet (subsequent IDs auto-generated)
             event_id: Optional custom event identifier (default: "split")
-            force_isometric: Reshape a non-bisectable source to the closest safe
-                             recursively bisectable rectangle, preserving its
-                             electrode count, before splitting.
+            force_isometric_shape: Reshape an incompatible source to the nearest
+                collision-free, same-electrode rectangle compatible with all
+                requested split axes before splitting.
 
         Returns:
             List of IDs of newly created subdroplets
@@ -1307,10 +1305,14 @@ class AdvancedDrop:
 
         # Capture original IDs before updating
         original_ids = {d.id for d in self.droplets}
+        active_droplet_ids = None
+        if self.plan and self.plan.active_droplets_per_frame:
+            active_droplet_ids = {
+                int(active_id)
+                for active_id in self.plan.active_droplets_per_frame[-1]
+            }
 
         # Execute the isometric split - get new plan
-        split_metadata = {}
-        self.last_isometric_split_metadata = split_metadata
         updated_droplets, new_plan = isometric_split(
             self.droplets,
             self.matrix,
@@ -1319,8 +1321,8 @@ class AdvancedDrop:
             simultaneous,
             new_droplet_id,
             self.system.logger,
-            force_isometric=force_isometric,
-            metadata_out=split_metadata,
+            force_isometric_shape=force_isometric_shape,
+            active_droplet_ids=active_droplet_ids,
         )
 
         # Extend existing plan if one exists
@@ -1588,136 +1590,36 @@ class AdvancedDrop:
 
     # ===== VALIDATION GROUP (Independent - uses computer vision) =====
 
-    def _resolve_verification_targets(self, frame_idx=None, droplet_ids=None, expected_positions=None):
-        """Resolve physical inspection targets without using future planner positions."""
-        executor = getattr(self, "executor", None)
-        if getattr(getattr(executor, "state", None), "is_executing", False):
-            raise ValueError("Cannot verify_droplets while execution is moving. Pause at a breakpoint, then retry.")
-        if frame_idx is not None and (isinstance(frame_idx, bool) or not isinstance(frame_idx, Integral) or frame_idx < 0):
-            raise ValueError("frame_idx must be a non-negative integer, or omit it for the last applied frame.")
-
-        def parse_id(value):
-            if isinstance(value, str):
-                try:
-                    return int(value)
-                except ValueError:
-                    pass
-            elif isinstance(value, Integral) and not isinstance(value, bool):
-                return int(value)
-            raise ValueError(f"Invalid droplet ID {value!r}; use integer IDs (JSON object keys may be strings).")
-
-        selected = None if droplet_ids is None else [parse_id(did) for did in droplet_ids]
-        if expected_positions is not None:
-            if frame_idx is not None:
-                raise ValueError("Pass expected_positions OR frame_idx, not both.")
-            if not isinstance(expected_positions, dict) or not expected_positions:
-                raise ValueError('expected_positions must be a non-empty mapping, e.g. {"7": [60, 60]}.')
-            positions = {}
-            for key, position in expected_positions.items():
-                did = parse_id(key)
-                if did in positions:
-                    raise ValueError(f"Duplicate expected_positions ID {did}.")
-                if (not isinstance(position, (list, tuple)) or len(position) != 2
-                        or any(isinstance(v, bool) or not isinstance(v, Integral) or v < 0 for v in position)):
-                    raise ValueError(f"expected_positions[{key!r}] must be non-negative integer [row, col] coordinates.")
-                positions[did] = tuple(int(v) for v in position)
-            droplets = list(self.droplets)
-            source = "explicit_positions"
-        else:
-            applied = getattr(executor, "last_applied_frame_index", None)
-            plan = getattr(executor, "last_applied_frame_plan", None)
-            if applied is None or plan is None:
-                raise ValueError(
-                    'No successfully applied plan frame is recorded. To inspect a registered droplet without a plan, '
-                    'retry verify_droplets(expected_positions={"7": [60, 60]}) with its actual expected '
-                    'top-left [row, col]. Planning alone does not establish a physical position.'
-                )
-            source = "last_applied_frame" if frame_idx is None else "explicit_frame"
-            frame_idx = int(applied) if frame_idx is None else int(frame_idx)
-            if frame_idx > applied:
-                raise ValueError(f"Frame {frame_idx} has not been applied; last applied frame is {applied}. Omit frame_idx to verify that frame.")
-            if not 0 <= frame_idx < len(plan.frames):
-                raise ValueError(f"Frame {frame_idx} is no longer available in the applied plan; use explicit expected_positions.")
-            active = getattr(plan, "active_droplets_per_frame", None) or []
-            if frame_idx == applied:
-                active_ids = getattr(executor, "last_applied_frame_active_droplet_ids", None)
-            else:
-                active_ids = active[frame_idx] if frame_idx < len(active) else None
-            trajectories = plan.droplet_trajectories
-            if active_ids is None:
-                active_ids = [did for did, path in trajectories.items() if len(path) > frame_idx and path[frame_idx] is not None]
-            positions = {}
-            for did in active_ids:
-                did = parse_id(did)
-                path = trajectories.get(did, trajectories.get(str(did), []))
-                if len(path) <= frame_idx or path[frame_idx] is None:
-                    raise ValueError(f"No expected position for active droplet {did} at frame {frame_idx}; use explicit expected_positions.")
-                positions[did] = tuple(path[frame_idx])
-            droplets = list(getattr(executor, "last_applied_frame_droplets", None) or self.droplets)
-
-        if selected is not None:
-            missing = sorted(set(selected) - positions.keys())
-            if missing:
-                raise ValueError(f"Droplets {missing} have no active verification target in {source}; available IDs: {sorted(positions)}. Supply explicit expected_positions if appropriate.")
-            positions = {did: positions[did] for did in selected}
-        if not positions:
-            raise ValueError("No active droplets selected for verification. Supply droplet_ids with active IDs or explicit expected_positions.")
-        unknown = sorted(positions.keys() - {d.id for d in droplets})
-        if unknown:
-            raise ValueError(f"Droplets {unknown} have no registered footprint for centering the microscope. Register their known shape before verifying.")
-        return frame_idx, source, positions, droplets
-
-    def verify_droplets(self, frame_idx=None, droplet_ids=None, save_frames_path=None, debug=False,
-                        expected_positions=None):
-        """Inspect last applied positions, or explicit top-left positions without a plan.
-
-        Explicit frame_idx refers to the last applied plan, never an unexecuted
-        replacement plan. Older frames inspect today's liquid at historical
-        coordinates; they do not retrieve historical images. Returns the legacy
-        (validation_results, frame_files) tuple. debug=True produces mock evidence.
+    def verify_droplets(self, frame_idx, droplet_ids=None, save_frames_path=None, debug=False):
+        """
+        Verify current droplet positions for the stored plan using computer vision or debug mode.
 
         Args:
-            frame_idx: Optional applied-plan index; None selects the last applied frame.
-            droplet_ids: Optional subset of active/resolved droplet IDs.
-            save_frames_path: Optional directory for verification evidence images.
-            debug: Simulate booleans/images without camera or YOLO; not physical evidence.
-            expected_positions: ID -> top-left [row, col] for registered footprints.
-                Does not need a plan; mutually exclusive with frame_idx.
+            frame_idx (int): Index of the frame in the plan to verify droplet positions for.
+            droplet_ids (list or None): List of droplet IDs to verify. If None, verifies all droplets in the plan.
+            save_frames_path (str or None): Optional path to save captured or debug frames. If provided, saves images for each droplet.
+            debug (bool): If True, runs in debug mode and returns random validation results with mock images.
+
+        Returns:
+            tuple:
+                - validation_results (dict): Mapping of droplet_id to boolean indicating if the droplet is valid (True) or invalid (False).
+                - frame_files (dict): Mapping of droplet_id to the path of the saved frame image (if save_frames_path is provided), otherwise empty dict.
 
         Raises:
-            ValueError: Execution is moving, a requested frame was not applied,
-                targets/footprints are unavailable, or required vision modules are missing.
-
-        Real verification moves the microscope stage and temporarily changes
-        imaging/light settings. A False result without usable image evidence is
-        inconclusive. last_verification_context records resolved targets and source.
+            ValueError: If no plan frames are available or if position validation is not available (missing modules).
         """
-        executor = getattr(self, "executor", None)
-        # Keep a paused executor from resuming during microscope inspection.
-        with getattr(executor, "execution_lock", None) or nullcontext():
-            self.last_verification_context = None
-            frame_idx, source, positions, droplets = self._resolve_verification_targets(
-                frame_idx, droplet_ids, expected_positions,
-            )
-            result = self._verify_resolved_positions(frame_idx, positions, droplets, save_frames_path, debug)
-            self.last_verification_context = {
-                "frame_idx": frame_idx,
-                "position_source": source,
-                "expected_positions": positions,
-                "simulated": bool(debug),
-            }
-            return result
-
-    def _verify_resolved_positions(self, frame_idx, positions, droplets, save_frames_path, debug):
-        """Run real vision or an explicit mock against already resolved targets."""
+        if not self.plan.frames:
+            raise ValueError("No plan frames available. Use move() or reservoir_extraction() first.")
         if save_frames_path:
             from droplogic.output_paths import output_path
             save_frames_path = str(output_path("vision", save_frames_path))
-        droplet_ids = list(positions)
+
         if debug:
             self.system.logger.info(f"[DEBUG] Verifying droplets for frame {frame_idx} with droplet_ids={droplet_ids} in debug mode.")
             # Debug mode: simulate realistic failure rates (50% chance of being wrong) to test protocol recovery logic
             import random
+            if droplet_ids is None:
+                droplet_ids = list(self.plan.droplet_trajectories.keys())
             
             # Each droplet has chance of being marked as invalid
             validation_results = {did: random.random() < 0.5 for did in droplet_ids}
@@ -1740,10 +1642,9 @@ class AdvancedDrop:
         if self.validator is None:
             raise ValueError("Position validation not available - system lacks required modules (XY stage and camera/microscope)")
 
-        return self.validator.validate_positions(
-            positions, frame_idx=frame_idx, move_stage=True,
-            save_frames_path=save_frames_path, droplets=droplets,
-        )
+        # The validator is bound to this AdvancedDrop instance's plan; call it directly.
+        # validate_sipp_frame uses the parent advanced_drop.plan internally.
+        return self.validator.validate_sipp_frame(frame_idx=frame_idx, droplet_ids=droplet_ids, move_stage=True, save_frames_path=save_frames_path)
 
     def detect_condensates(self, frame: Optional[np.ndarray] = None,
                           crop_droplet: bool = True,
@@ -2171,20 +2072,18 @@ class AdvancedDrop:
                 return False
                 
             # Calculate the center position of the droplet
-            origin = droplet.origin_corner
-            footprints = self.droplets
-            executor = getattr(self, "executor", None)
-            if getattr(executor, "last_applied_frame_index", None) is not None:
-                _, _, positions, footprints = self._resolve_verification_targets(droplet_ids=[droplet_id])
-                origin = positions[droplet_id]
-            elif getattr(getattr(executor, "state", None), "is_executing", False):
-                raise RuntimeError("Cannot image droplets while plan execution is moving")
-            stage_coords = calculate_droplet_center(droplet_id, origin, footprints, self.system.logger)
+            stage_coords = calculate_droplet_center(droplet_id, droplet.origin_corner, self.droplets, self.system.logger)
             
-            # Move stage to droplet center
-            self.system.logger.debug(f"Moving stage to droplet {droplet_id} center: {stage_coords}")
+            # A cached state flag is not sufficient evidence that the camera is
+            # above the requested droplet. Require queue acknowledgement, live
+            # axis readback and a continuous settled interval before capture.
+            self.system.logger.debug(
+                f"Moving stage to droplet {droplet_id} center: {stage_coords}"
+            )
             self.last_capture_stage = move_stage_for_capture(
-                self.system, stage_coords, settle_seconds=max(0.0, wait_after_check),
+                self.system,
+                stage_coords,
+                settle_seconds=max(0.0, wait_after_check),
                 initial_delay=max(0.0, wait_before_check),
             )
             
@@ -2192,7 +2091,9 @@ class AdvancedDrop:
             
         except Exception as e:
             self.system.logger.error(f"Error moving to droplet {droplet_id} center: {e}")
-            raise RuntimeError(f"Cannot position microscope for droplet {droplet_id}: {e}") from e
+            raise RuntimeError(
+                f"Cannot position microscope for droplet {droplet_id}: {e}"
+            ) from e
 
     # ===== ASYNCHRONOUS EXECUTOR =====
     # Direct access to the PlanExecutor instance
