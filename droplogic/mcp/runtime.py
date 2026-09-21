@@ -333,6 +333,8 @@ class DropLogicMCPRuntime:
         self._mjpeg_host: Optional[str] = None
         self._mjpeg_port: Optional[int] = None
         self._mjpeg_lock = threading.RLock()
+        self._mjpeg_encoded_cache_lock = threading.RLock()
+        self._mjpeg_encoded_cache: Dict[Tuple[Any, ...], Tuple[int, bytes]] = {}
         self.front_panel = self._build_front_panel_service(config_file)
         self._front_panel_owner = "mcp" if self.front_panel is not None else None
         self._front_panel_error_hold_until = 0.0
@@ -2634,15 +2636,19 @@ class DropLogicMCPRuntime:
                         if frame is None:
                             time.sleep(min(0.2, interval))
                             continue
-                        ok, encoded = cv2.imencode(
-                            ".jpg",
-                            frame,
-                            [int(cv2.IMWRITE_JPEG_QUALITY), quality],
+                        cache_key = (
+                            visualizer,
+                            source,
+                            quality,
+                            max_width,
+                            max_height,
                         )
-                        if not ok:
+                        image = runtime._mjpeg_encoded_frame(
+                            frame, cache_key, sequence, quality
+                        )
+                        if image is None:
                             time.sleep(min(0.2, interval))
                             continue
-                        image = encoded.tobytes()
                         self.wfile.write(b"--frame\r\n")
                         self.wfile.write(b"Content-Type: image/jpeg\r\n")
                         if isinstance(metadata, dict):
@@ -2676,6 +2682,46 @@ class DropLogicMCPRuntime:
                         time.sleep(interval - elapsed)
 
         return MJPEGHandler
+
+    def _mjpeg_encoded_frame(
+        self,
+        frame,
+        cache_key: Tuple[Any, ...],
+        sequence: Any,
+        quality: int,
+    ) -> Optional[bytes]:
+        """Encode one sequence once, allowing concurrent MJPEG clients to share it."""
+        sequence_int: Optional[int]
+        try:
+            sequence_int = int(sequence) if sequence is not None else None
+        except (TypeError, ValueError):
+            sequence_int = None
+
+        if sequence_int is not None:
+            with self._mjpeg_encoded_cache_lock:
+                cached = self._mjpeg_encoded_cache.get(cache_key)
+                if cached is not None and cached[0] == sequence_int:
+                    return cached[1]
+
+        try:
+            import cv2
+            ok, encoded = cv2.imencode(
+                ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)]
+            )
+        except Exception:
+            return None
+        if not ok:
+            return None
+        image = encoded.tobytes()
+        if sequence_int is not None:
+            with self._mjpeg_encoded_cache_lock:
+                self._mjpeg_encoded_cache[cache_key] = (sequence_int, image)
+                if len(self._mjpeg_encoded_cache) > 32:
+                    # Parameters are bounded by the request parser. Keep the
+                    # cache small so long-lived dashboard tabs cannot grow it.
+                    oldest = next(iter(self._mjpeg_encoded_cache))
+                    self._mjpeg_encoded_cache.pop(oldest, None)
+        return image
 
     @staticmethod
     def _bounded_float(value: Any, minimum: float, maximum: float, default: float) -> float:
