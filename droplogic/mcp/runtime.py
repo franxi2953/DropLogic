@@ -3119,6 +3119,13 @@ class DropLogicMCPRuntime:
             except Exception:
                 streamer_was_running = False
 
+        # Preserve the operator's current overlay preference across channel or
+        # exposure changes. Reconfiguring the microscope must not silently
+        # re-enable a visual layer that the dashboard disabled.
+        streamer_overlay = True
+        if streamer is not None and hasattr(streamer, "electrode_overlay"):
+            streamer_overlay = bool(streamer.electrode_overlay)
+
         if streamer_was_running and hasattr(streamer, "stop"):
             try:
                 streamer.stop()
@@ -3157,7 +3164,7 @@ class DropLogicMCPRuntime:
             try:
                 streamer_result = self.set_streamer_source(
                     source="microscope",
-                    electrode_overlay=True,
+                    electrode_overlay=streamer_overlay,
                     bring_to_front=bring_to_front,
                 )
                 actions.append({"set_streamer_source": streamer_result})
@@ -8187,6 +8194,11 @@ class DropLogicMCPRuntime:
                 visualizers = None
             try:
                 state = self.state_summary()
+                observed_stage_position = self._read_stage_position()
+                if observed_stage_position:
+                    state = self._attach_stage_position_to_state(
+                        state, observed_stage_position, captured_at
+                    )
                 try:
                     voltage_status = self.matrix_voltage_status()
                 except Exception as exc:
@@ -8210,6 +8222,27 @@ class DropLogicMCPRuntime:
             self._dashboard_live_state_cache = copy.deepcopy(cache)
             self._dashboard_live_state_cached_at = now
             return cache
+
+    def _attach_stage_position_to_state(
+        self, state: Any, position: Dict[str, int], observed_at: float
+    ) -> Any:
+        """Overlay a fresh hardware stage read on the compact dashboard state."""
+        if not isinstance(state, dict):
+            return state
+        root = state.get("value")
+        if not isinstance(root, dict):
+            return state
+        stage = root.get("xy_stage")
+        if not isinstance(stage, dict):
+            stage = {}
+        next_stage = dict(stage)
+        next_stage["position"] = self.to_jsonable(position)
+        next_root = dict(root)
+        next_root["xy_stage"] = next_stage
+        next_state = dict(state)
+        next_state["value"] = next_root
+        next_state["stage_observed_at"] = float(observed_at)
+        return next_state
 
     def _attach_voltage_status_to_state(self, state: Any, voltage_status: Any) -> Any:
         if not isinstance(state, dict):
