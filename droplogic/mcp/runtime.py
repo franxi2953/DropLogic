@@ -1319,6 +1319,8 @@ class DropLogicMCPRuntime:
                 "headless_active": entry.get("headless_active"),
                 "display_active": entry.get("display_active"),
                 "source": entry.get("source"),
+                "electrode_overlay": entry.get("electrode_overlay"),
+                "coordinates": entry.get("coordinates"),
                 "frame_sources": entry.get("frame_sources"),
                 "last_exit_reason": entry.get("last_exit_reason"),
                 "last_display_error": entry.get("last_display_error"),
