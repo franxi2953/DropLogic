@@ -33,6 +33,10 @@ class MicroscopeModule:
         """Captures an image from the microscope."""
         return self.microscope.capture_image(save_path, display)
 
+    def capture_fresh_frame(self, exposure_time, timeout_seconds=10.0):
+        """Capture after a fresh acquisition boundary and return timing evidence."""
+        return self.microscope.capture_fresh_frame(exposure_time, timeout_seconds)
+
     ## ===================== PARAMETER SETTERS ===================== ##
     def set_parameter(self, param_type, node_name, node_value):
         """Sets a microscope parameter."""

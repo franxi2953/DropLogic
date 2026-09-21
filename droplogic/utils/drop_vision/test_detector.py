@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import List, Dict
 
 from .droplet_detector import DropletDetector, detect_droplets
+from droplogic.output_paths import output_path as resolve_output
 
 
 def test_detection_parameters(model_path: Path, test_image_path: Path):
@@ -85,7 +86,7 @@ def test_detection_parameters(model_path: Path, test_image_path: Path):
                 # Save annotated result
                 if result.annotated_frame is not None:
                     output_filename = f"detection_conf{config['conf']}_imgsz{config['imgsz']}.jpg"
-                    output_path = Path(__file__).parent / output_filename
+                    output_path = resolve_output("vision", output_filename, create_parent=True)
                     cv2.imwrite(str(output_path), result.annotated_frame)
                     print(f"    Saved: {output_filename}")
             else:
@@ -130,7 +131,7 @@ def test_simple_detection(model_path: Path, test_image_path: Path):
     
     # Save result
     if result.annotated_frame is not None:
-        output_path = Path(__file__).parent / "simple_detection_result.jpg"
+        output_path = resolve_output("vision", "simple_detection_result.jpg", create_parent=True)
         cv2.imwrite(str(output_path), result.annotated_frame)
         print(f"Result saved to: {output_path}")
 

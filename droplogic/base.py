@@ -114,8 +114,8 @@ class DropSystem(ABC):
         """Return the sidecar runtime-state path for a config file."""
         if not config_file:
             return None
-        root, ext = os.path.splitext(os.path.abspath(config_file))
-        return f"{root}.runtime-state{ext or '.json'}"
+        from .output_paths import runtime_state_path
+        return runtime_state_path(config_file)
 
     def _load_runtime_state(self, runtime_state_file: Optional[str]) -> Dict[str, Any]:
         """Load persisted runtime state from the local sidecar file."""

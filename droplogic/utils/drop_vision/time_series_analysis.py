@@ -66,11 +66,11 @@ def calculate_box_area(bbox: Tuple[float, float, float, float]) -> float:
 def process_time_series(time_series_folder: str, output_folder: str = None):
     """Process time series and generate outputs."""
 
-    if output_folder is None:
-        output_folder = time_series_folder
+    from droplogic.output_paths import output_path
+    output_folder = str(output_path("analysis", output_folder or Path(time_series_folder).name))
 
     # Create output folder if it doesn't exist
-    Path(output_folder).mkdir(exist_ok=True)
+    Path(output_folder).mkdir(parents=True, exist_ok=True)
 
     # Load time series
     print("Loading time series...")

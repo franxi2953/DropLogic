@@ -32,6 +32,7 @@ class DropletPositionValidator:
     BRIGHTFIELD_STANDARD_GAIN = 12
     BRIGHTFIELD_STANDARD_COAXIAL = 4
     BRIGHTFIELD_STANDARD_RING = 0
+    BRIGHTFIELD_STANDARD_LIGHT_ON = True
     BRIGHTFIELD_STANDARD_SETTLE_SECONDS = 0.2
     BRIGHTFIELD_STANDARD_WARMUP_TIMEOUT_SECONDS = 3.0
     BRIGHTFIELD_STANDARD_WARMUP_FRAMES = 3
@@ -143,6 +144,9 @@ class DropletPositionValidator:
         frame_files = {}
         self.last_stage_movements = []
 
+        if save_frames_path:
+            from droplogic.output_paths import output_path
+            save_frames_path = str(output_path("vision", save_frames_path))
         original_settings = self._snapshot_brightfield_standard_setup()
         try:
             self._ensure_brightfield_standard_setup()
@@ -188,37 +192,58 @@ class DropletPositionValidator:
     # methods have been removed to avoid accidental validation of unrelated plans.
 
     def _resolve_brightfield_standard_settings(self) -> Dict[str, object]:
-        """Return the brightfield verification settings, allowing system overrides."""
+        """Return the saved Brightfield preset, allowing explicit test overrides."""
+        state = getattr(self.system_context, "state", {}) or {}
+        preset = (
+            state.get("presets", {})
+            .get("imaging", {})
+            .get("microscope_brightfield", {})
+            if isinstance(state, dict)
+            else {}
+        )
+        microscope = dict(preset.get("microscope_settings") or {})
+        light = dict(preset.get("light_settings") or {})
+        preset_coaxial = light.get("coaxial_intensity", self.BRIGHTFIELD_STANDARD_COAXIAL)
+        preset_ring = light.get("ring_intensity", self.BRIGHTFIELD_STANDARD_RING)
+        preset_light_on = light.get(
+            "light_on",
+            bool(int(preset_coaxial or 0) or int(preset_ring or 0)),
+        )
         return {
             "microscope_settings.current_channel": getattr(
                 self.system_context,
                 "verification_brightfield_channel",
-                self.BRIGHTFIELD_STANDARD_CHANNEL,
+                preset.get("channel", self.BRIGHTFIELD_STANDARD_CHANNEL),
             ),
             "microscope_settings.auto_exposure": getattr(
                 self.system_context,
                 "verification_brightfield_auto_exposure",
-                self.BRIGHTFIELD_STANDARD_AUTO_EXPOSURE,
+                microscope.get("auto_exposure", self.BRIGHTFIELD_STANDARD_AUTO_EXPOSURE),
             ),
             "microscope_settings.exposure_time": getattr(
                 self.system_context,
                 "verification_brightfield_exposure_time",
-                self.BRIGHTFIELD_STANDARD_EXPOSURE_US,
+                microscope.get("exposure_time", self.BRIGHTFIELD_STANDARD_EXPOSURE_US),
             ),
             "microscope_settings.gain": getattr(
                 self.system_context,
                 "verification_brightfield_gain",
-                self.BRIGHTFIELD_STANDARD_GAIN,
+                microscope.get("gain", self.BRIGHTFIELD_STANDARD_GAIN),
             ),
             "light_settings.coaxial_intensity": getattr(
                 self.system_context,
                 "verification_brightfield_coaxial_intensity",
-                self.BRIGHTFIELD_STANDARD_COAXIAL,
+                preset_coaxial,
             ),
             "light_settings.ring_intensity": getattr(
                 self.system_context,
                 "verification_brightfield_ring_intensity",
-                self.BRIGHTFIELD_STANDARD_RING,
+                preset_ring,
+            ),
+            "light_settings.light_on": getattr(
+                self.system_context,
+                "verification_brightfield_light_on",
+                preset_light_on if preset_light_on is not None else self.BRIGHTFIELD_STANDARD_LIGHT_ON,
             ),
         }
 
@@ -234,6 +259,7 @@ class DropletPositionValidator:
             "microscope_settings.gain": microscope_settings.get("gain"),
             "light_settings.coaxial_intensity": light_settings.get("coaxial_intensity"),
             "light_settings.ring_intensity": light_settings.get("ring_intensity"),
+            "light_settings.light_on": light_settings.get("light_on"),
         }
 
     def _restore_brightfield_standard_setup(self, settings: Optional[Dict[str, object]]) -> None:
@@ -247,6 +273,7 @@ class DropletPositionValidator:
 
         changed_keys = []
         ordered_keys = [
+            "light_settings.light_on",
             "microscope_settings.current_channel",
             "microscope_settings.auto_exposure",
             "microscope_settings.exposure_time",
@@ -304,6 +331,7 @@ class DropletPositionValidator:
             "microscope_settings.auto_exposure": microscope_settings.get("auto_exposure"),
             "microscope_settings.exposure_time": microscope_settings.get("exposure_time"),
             "microscope_settings.gain": microscope_settings.get("gain"),
+            "light_settings.light_on": light_settings.get("light_on"),
             "light_settings.coaxial_intensity": light_settings.get("coaxial_intensity"),
             "light_settings.ring_intensity": light_settings.get("ring_intensity"),
         }

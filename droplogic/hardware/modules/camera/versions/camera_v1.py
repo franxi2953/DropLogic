@@ -19,7 +19,7 @@ class CameraV1:
     """Implementation for Camera Version 1 (Hikvision Camera) with error handling."""
 
     def __init__(self, parent, device_index=0):
-        self.capture_lock = threading.Lock()
+        self.capture_lock = threading.RLock()
         self.logger = setup_droplogic_logger(
             'droplogic.hardware.camera.v1',
             console_output=False,
@@ -33,6 +33,7 @@ class CameraV1:
         self.cam = None
         self._is_grabbing = False
         self._closed = False
+        self.last_frame_metadata = {}
 
         try:
             self.device_list = self.enum_devices()
@@ -205,7 +206,105 @@ class CameraV1:
             # self.close()
             return None
 
-    def capture_image(self, save_path="results/0.bmp", display=False, save=False):
+    def _clear_image_buffer(self):
+        clear = getattr(self.cam, "MV_CC_ClearImageBuffer", None)
+        if callable(clear):
+            return clear()
+        wrapper = sys.modules.get(type(self.cam).__module__)
+        dll = getattr(wrapper, "MvCamCtrldll", None)
+        clear = getattr(dll, "MV_CC_ClearImageBuffer", None)
+        if clear is None:
+            raise RuntimeError(
+                "Camera SDK cannot clear buffered images; update MVS before measurement capture"
+            )
+        clear.argtypes = [c_void_p]
+        clear.restype = c_uint
+        return clear(self.cam.handle)
+
+    def capture_fresh_frame(self, exposure_time, timeout_seconds=10.0):
+        """Return a complete post-boundary exposure and its provenance.
+
+        The SDK queue is cleared while acquisition is running. One in-flight
+        frame is discarded and the following frame is returned, preventing a
+        preview buffered under the previous channel/exposure from being saved.
+        """
+        exposure_seconds = float(exposure_time) / 1_000_000.0
+        if not np.isfinite(exposure_seconds) or exposure_seconds <= 0:
+            raise ValueError("exposure_time must be a positive number of microseconds")
+        timeout = max(float(timeout_seconds), 2 * exposure_seconds + 5.0)
+        with self.capture_lock:
+            actual = self.get_parameter("float_value", "ExposureTime")
+            if actual is None or abs(float(actual) - float(exposure_time)) > max(
+                10, float(exposure_time) * 0.01
+            ):
+                raise RuntimeError(
+                    f"Exposure readback mismatch: requested={exposure_time} us, actual={actual} us"
+                )
+            if not self._is_grabbing:
+                ret = self.cam.MV_CC_StartGrabbing()
+                if ret != 0:
+                    raise RuntimeError(
+                        f"Cannot start fresh acquisition: {parse_mvs_error(ret)}"
+                    )
+                self._is_grabbing = True
+            ret = self._clear_image_buffer()
+            if ret != 0:
+                raise RuntimeError(
+                    f"Cannot clear stale camera frames: {parse_mvs_error(ret)}"
+                )
+            boundary_unix = time.time()
+            boundary = time.monotonic()
+            deadline = boundary + timeout
+            records = []
+            for _ in range(2):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"Fresh camera acquisition exceeded {timeout:.2f}s"
+                    )
+                frame = self.capture_image(timeout_ms=max(1, int(remaining * 1000)))
+                if frame is None:
+                    raise TimeoutError(
+                        f"No fresh camera frame within {timeout:.2f}s "
+                        f"(exposure={exposure_time} us)"
+                    )
+                records.append(dict(self.last_frame_metadata))
+            elapsed = time.monotonic() - boundary
+            if elapsed + 0.01 < exposure_seconds:
+                raise RuntimeError(
+                    "Camera returned frames too early for a fresh exposure: "
+                    f"{elapsed:.3f}s < {exposure_seconds:.3f}s"
+                )
+            if records[0].get("frame_number") == records[1].get("frame_number"):
+                raise RuntimeError(
+                    "Camera returned a duplicate frame after clearing the acquisition buffer"
+                )
+            frame_exposure = records[-1].get("frame_exposure_time_us", 0)
+            if frame_exposure > 0 and abs(frame_exposure - float(exposure_time)) > max(
+                10, float(exposure_time) * 0.01
+            ):
+                raise RuntimeError(
+                    "Frame exposure differs from requested preset: "
+                    f"frame={frame_exposure} us, requested={exposure_time} us"
+                )
+            return frame, {
+                "source": "microscope" if self.device_index == 1 else "camera",
+                "freshness": "running_clear_discard_first",
+                "acquisition_started_unix": boundary_unix,
+                "received_unix": time.time(),
+                "elapsed_seconds": elapsed,
+                "exposure_time_us": float(actual),
+                "discarded_frames": 1,
+                **records[-1],
+            }
+
+    def capture_image(
+        self,
+        save_path="results/0.bmp",
+        display=False,
+        save=False,
+        timeout_ms=30000,
+    ):
         """Fetches the latest frame from the already‐running grab loop.
 
         Parameters:
@@ -219,8 +318,9 @@ class CameraV1:
         with self.capture_lock:
             try:
                 # Ensure the path is absolute if saving
-                if save and not os.path.isabs(save_path):
-                    save_path = os.path.join(os.getcwd(), save_path.lstrip("/\\"))
+                if save:
+                    from droplogic.output_paths import output_path
+                    save_path = str(output_path("captures", save_path))
 
                 # Prepare output directory
                 if save:
@@ -239,10 +339,23 @@ class CameraV1:
                 pData = (c_ubyte * nDataSize)()
 
                 # Grab one frame from the ongoing acquisition
-                ret = self.cam.MV_CC_GetOneFrameTimeout(pData, nDataSize, stFrameInfo, 30000)
+                ret = self.cam.MV_CC_GetOneFrameTimeout(
+                    pData, nDataSize, stFrameInfo, int(timeout_ms)
+                )
                 if ret != 0:
                     # print(f"[WARN] Frame timeout or error: {parse_mvs_error(ret)}")
                     return None
+
+                self.last_frame_metadata = {
+                    "frame_number": int(getattr(stFrameInfo, "nFrameNum", 0)),
+                    "device_timestamp": (
+                        int(getattr(stFrameInfo, "nDevTimeStampHigh", 0)) << 32
+                    ) | int(getattr(stFrameInfo, "nDevTimeStampLow", 0)),
+                    "host_timestamp": int(getattr(stFrameInfo, "nHostTimeStamp", 0)),
+                    "frame_exposure_time_us": float(
+                        getattr(stFrameInfo, "fExposureTime", 0)
+                    ),
+                }
 
                 # Extract dimensions and pixel format
                 width, height, pixel_type = (

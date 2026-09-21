@@ -22,7 +22,7 @@ from .mixing import mix
 from .merge import merge
 from .validation import validate_droplet_target_layout, validate_merge_target_layout
 from ..drop_vision.condensate_detector import CondensateDetector
-from ..drop_vision.imaging_capture import capture_channel_frame
+from ..drop_vision.imaging_capture import capture_channel_frame, move_stage_for_capture
 from typing import Tuple, List, Optional, Set, Union, Dict, Any
 import math
 
@@ -1268,7 +1268,8 @@ class AdvancedDrop:
 
     def isometric_split(self, droplet_id: int, steps: List[Tuple[int, int]],
                         simultaneous: bool = True, new_droplet_id: Optional[int] = None,
-                        event_id: Optional[str] = None, remove_duplicate_frames: bool = False):
+                        event_id: Optional[str] = None, remove_duplicate_frames: bool = False,
+                        force_isometric_shape: bool = False):
         """
         Split a droplet into subdroplets of equal size with sequential symmetric displacement.
 
@@ -1281,6 +1282,9 @@ class AdvancedDrop:
                            If False, subdroplets within each step move sequentially.
             new_droplet_id: ID for the first new subdroplet (subsequent IDs auto-generated)
             event_id: Optional custom event identifier (default: "split")
+            force_isometric_shape: Reshape an incompatible source to the nearest
+                collision-free, same-electrode rectangle compatible with all
+                requested split axes before splitting.
 
         Returns:
             List of IDs of newly created subdroplets
@@ -1301,10 +1305,24 @@ class AdvancedDrop:
 
         # Capture original IDs before updating
         original_ids = {d.id for d in self.droplets}
+        active_droplet_ids = None
+        if self.plan and self.plan.active_droplets_per_frame:
+            active_droplet_ids = {
+                int(active_id)
+                for active_id in self.plan.active_droplets_per_frame[-1]
+            }
 
         # Execute the isometric split - get new plan
         updated_droplets, new_plan = isometric_split(
-            self.droplets, self.matrix, droplet_id, steps, simultaneous, new_droplet_id, self.system.logger
+            self.droplets,
+            self.matrix,
+            droplet_id,
+            steps,
+            simultaneous,
+            new_droplet_id,
+            self.system.logger,
+            force_isometric_shape=force_isometric_shape,
+            active_droplet_ids=active_droplet_ids,
         )
 
         # Extend existing plan if one exists
@@ -1592,6 +1610,9 @@ class AdvancedDrop:
         """
         if not self.plan.frames:
             raise ValueError("No plan frames available. Use move() or reservoir_extraction() first.")
+        if save_frames_path:
+            from droplogic.output_paths import output_path
+            save_frames_path = str(output_path("vision", save_frames_path))
 
         if debug:
             self.system.logger.info(f"[DEBUG] Verifying droplets for frame {frame_idx} with droplet_ids={droplet_ids} in debug mode.")
@@ -1672,6 +1693,9 @@ class AdvancedDrop:
                     'class_name': str human-readable class name
             annotated_frame: Optional[np.ndarray] annotated image if return_annotated=True
         """
+        if save_image_path:
+            from droplogic.output_paths import output_path
+            save_image_path = str(output_path("vision", save_image_path, create_parent=True))
         # Debug mode: return random mock results
         if debug:
             import random
@@ -1894,10 +1918,8 @@ class AdvancedDrop:
                 import os
                 import cv2
 
-                if debug_output_dir is None:
-                    debug_output_dir = os.path.abspath(
-                        os.path.join(os.path.dirname(__file__), '..', 'drop_vision', 'test_images', 'debug')
-                    )
+                from droplogic.output_paths import output_path
+                debug_output_dir = str(output_path("vision", debug_output_dir or "debug"))
                 os.makedirs(debug_output_dir, exist_ok=True)
 
                 timestamp = time.strftime("%Y%m%d_%H%M%S")
@@ -2052,35 +2074,26 @@ class AdvancedDrop:
             # Calculate the center position of the droplet
             stage_coords = calculate_droplet_center(droplet_id, droplet.origin_corner, self.droplets, self.system.logger)
             
-            # Move stage to droplet center
-            self.system.logger.debug(f"Moving stage to droplet {droplet_id} center: {stage_coords}")
-            self.system.update_state("xy_stage.position", stage_coords)
-            
-            # Wait before checking motion complete
-            time.sleep(wait_before_check)
-            
-            # Wait for motion to complete
-            timeout = 30.0  # 30 second timeout
-            start_time = time.time()
-            while time.time() - start_time < timeout:
-                # Check if motion is complete
-                motion_complete = self.system.state.get("xy_stage", {}).get("is_motion_complete", True)
-                if motion_complete:
-                    self.system.logger.debug(f"Stage motion completed for droplet {droplet_id}")
-                    break
-                time.sleep(0.1)
-            else:
-                self.system.logger.warning(f"Stage motion timeout after {timeout}s for droplet {droplet_id}")
-                return False
-            
-            # Wait after motion complete
-            time.sleep(wait_after_check)
+            # A cached state flag is not sufficient evidence that the camera is
+            # above the requested droplet. Require queue acknowledgement, live
+            # axis readback and a continuous settled interval before capture.
+            self.system.logger.debug(
+                f"Moving stage to droplet {droplet_id} center: {stage_coords}"
+            )
+            self.last_capture_stage = move_stage_for_capture(
+                self.system,
+                stage_coords,
+                settle_seconds=max(0.0, wait_after_check),
+                initial_delay=max(0.0, wait_before_check),
+            )
             
             return True
             
         except Exception as e:
             self.system.logger.error(f"Error moving to droplet {droplet_id} center: {e}")
-            return False
+            raise RuntimeError(
+                f"Cannot position microscope for droplet {droplet_id}: {e}"
+            ) from e
 
     # ===== ASYNCHRONOUS EXECUTOR =====
     # Direct access to the PlanExecutor instance

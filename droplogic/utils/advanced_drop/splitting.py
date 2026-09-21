@@ -46,6 +46,14 @@ from .common import Droplet, DropletPlan, create_droplet, get_droplet_positions,
 import numpy as np
 
 
+class IsometricSplitGeometryError(ValueError):
+    """Raised when a source cannot satisfy the requested recursive bisections."""
+
+    def __init__(self, message: str, diagnostics: Optional[Dict] = None):
+        super().__init__(message)
+        self.diagnostics = diagnostics or {}
+
+
 # =============================================================================
 # PUBLIC API
 # =============================================================================
@@ -185,7 +193,9 @@ def isometric_split(
     steps: List[Tuple[int, int]],
     simultaneous: bool = True,
     new_droplet_id: Optional[int] = None,
-    logger=None
+    logger=None,
+    force_isometric_shape: bool = False,
+    active_droplet_ids: Optional[Set[int]] = None,
 ) -> Tuple[List[Droplet], DropletPlan]:
     """
     Divides a droplet into subdroplets of equal size with sequential symmetric displacement.
@@ -205,6 +215,13 @@ def isometric_split(
                          If False, subdroplets within each step move sequentially.
         new_droplet_id: ID for the first new subdroplet (subsequent IDs auto-generated)
         logger: Optional logger instance
+        force_isometric_shape: If True and the source is not recursively
+            splittable, reshape it to the nearest collision-free rectangular
+            footprint with the same electrode count that supports ``steps``.
+            The reshape is an explicit plan frame; liquid/electrode count is
+            never silently added or removed.
+        active_droplet_ids: Internal caller hint used to ignore historical,
+            inactive droplet records during reshape collision validation.
 
     Returns:
         Tuple of (updated_droplets, updated_droplet_plan)
@@ -262,6 +279,94 @@ def isometric_split(
     # Validate input steps
     _validate_isometric_inputs(steps, logger)
 
+    # Reject impossible recursive geometry before creating children or extending
+    # the caller's plan.  With the explicit opt-in, first reshape the source to
+    # the closest same-electrode rectangle compatible with all requested axes.
+    try:
+        _validate_isometric_split_geometry(source_droplet, steps, logger)
+    except IsometricSplitGeometryError:
+        if not force_isometric_shape:
+            raise
+        reshape = _nearest_isometric_reshape(
+            source_droplet,
+            steps,
+            matrix,
+            droplets,
+            active_droplet_ids=active_droplet_ids,
+        )
+        if reshape.get("selected") is None:
+            diagnostics = _isometric_geometry_diagnostics(
+                source_droplet,
+                steps,
+            )
+            diagnostics.update(
+                {
+                    "force_isometric_shape": True,
+                    "reshape_candidates": reshape.get("candidates", []),
+                    "reshape_blockers": reshape.get("blockers", []),
+                }
+            )
+            message = _format_isometric_geometry_error(
+                source_droplet,
+                steps,
+                diagnostics,
+                force_failed=True,
+            )
+            logger.error(message)
+            raise IsometricSplitGeometryError(message, diagnostics)
+
+        selected = reshape["selected"]
+        old_origin = tuple(source_droplet.origin_corner)
+        old_shape = set(source_droplet.shape)
+        new_origin = tuple(selected["origin"])
+        new_height = int(selected["height"])
+        new_width = int(selected["width"])
+        new_shape = {
+            (row, col)
+            for row in range(new_height)
+            for col in range(new_width)
+        }
+
+        reshape_frame = new_plan.frames[-1].copy()
+        for row, col in get_droplet_positions(source_droplet, old_origin):
+            if 0 <= row < reshape_frame.shape[0] and 0 <= col < reshape_frame.shape[1]:
+                reshape_frame[row, col] = 0
+        source_droplet.origin_corner = new_origin
+        source_droplet.target_corner = new_origin
+        source_droplet.shape = new_shape
+        for row, col in get_droplet_positions(source_droplet, new_origin):
+            reshape_frame[row, col] = 1
+
+        new_plan.frames.append(reshape_frame)
+        new_plan.active_droplets_per_frame.append([droplet_id])
+        new_plan.droplet_trajectories[droplet_id].append(new_origin)
+        new_plan.frame_count = len(new_plan.frames)
+        reshape_event_id = next_event_id(new_plan)
+        tag_frame_span(
+            new_plan,
+            start_idx=len(new_plan.frames) - 1,
+            count=1,
+            event_id=reshape_event_id,
+            event_type="reshape_isometric",
+            data={
+                "droplet_id": droplet_id,
+                "old_origin": old_origin,
+                "new_origin": new_origin,
+                "old_shape": sorted(old_shape),
+                "new_shape": sorted(new_shape),
+                "electrode_count": len(new_shape),
+                "changed_electrodes": selected["changed_electrodes"],
+                "required_height_multiple": selected["required_height_multiple"],
+                "required_width_multiple": selected["required_width_multiple"],
+            },
+        )
+        logger.info(
+            f"Reshaped droplet {droplet_id} to nearest isometric rectangle "
+            f"{new_height}x{new_width} at {new_origin}, preserving "
+            f"{len(new_shape)} electrodes"
+        )
+        _validate_isometric_split_geometry(source_droplet, steps, logger)
+
     # Find the initial droplet to split
     initial_droplet = None
     for droplet in droplets:
@@ -280,11 +385,11 @@ def isometric_split(
         logger.info(f"Applying step {step_idx + 1}/{len(steps)}: ({dy}, {dx})")
         logger.debug(f"=== STEP {step_idx + 1}/{len(steps)}: ({steps[step_idx][0]}, {steps[step_idx][1]}) ===")
         logger.debug(f"Starting with {len(current_droplets_to_split)} droplets to split:")
-        for droplet_id in current_droplets_to_split:
-            droplet = next((d for d in droplets if d.id == droplet_id), None)
+        for child_droplet_id in current_droplets_to_split:
+            droplet = next((d for d in droplets if d.id == child_droplet_id), None)
             if droplet:
                 shape_str = f"{{{', '.join(f'({dx},{dy})' for dx, dy in sorted(droplet.shape))}}}"
-                logger.debug(f"  BEFORE Droplet {droplet_id}: {len(droplet.shape)} electrodes at {droplet.origin_corner}, shape={shape_str}")
+                logger.debug(f"  BEFORE Droplet {child_droplet_id}: {len(droplet.shape)} electrodes at {droplet.origin_corner}, shape={shape_str}")
 
         # For each current droplet to split, create two subdroplets
         new_current_droplets = []
@@ -369,26 +474,29 @@ def isometric_split(
 
         # Update droplet positions to their final positions for next step
         # This ensures subsequent steps use the correct current positions
-        for droplet_id in new_current_droplets:
-            droplet = next((d for d in droplets if d.id == droplet_id), None)
-            if droplet and droplet_id in new_plan.droplet_trajectories:
-                trajectory = new_plan.droplet_trajectories[droplet_id]
+        for child_droplet_id in new_current_droplets:
+            droplet = next((d for d in droplets if d.id == child_droplet_id), None)
+            if droplet and child_droplet_id in new_plan.droplet_trajectories:
+                trajectory = new_plan.droplet_trajectories[child_droplet_id]
                 if trajectory:
                     # Update droplet's origin_corner to its final position
                     final_position = trajectory[-1]
                     droplet.origin_corner = final_position
-                    # logger.debug(f"Updated droplet {droplet_id} position to {final_position} for next step")
+                    # logger.debug(f"Updated droplet {child_droplet_id} position to {final_position} for next step")
 
         logger.debug(f"Created {len(new_current_droplets)} new droplets for next step:")
-        for droplet_id in new_current_droplets:
-            droplet = next((d for d in droplets if d.id == droplet_id), None)
+        for child_droplet_id in new_current_droplets:
+            droplet = next((d for d in droplets if d.id == child_droplet_id), None)
             if droplet:
                 shape_str = f"{{{', '.join(f'({dx},{dy})' for dx, dy in sorted(droplet.shape))}}}"
-                logger.debug(f"  AFTER Droplet {droplet_id}: {len(droplet.shape)} electrodes at {droplet.origin_corner}, shape={shape_str}")
+                logger.debug(f"  AFTER Droplet {child_droplet_id}: {len(droplet.shape)} electrodes at {droplet.origin_corner}, shape={shape_str}")
         logger.debug(f"--- End of Step {step_idx + 1} ---")
 
-    total_subdroplets = len([d for d in droplets if d.id != droplet_id])
-    logger.info(f"Isometric split completed: created {total_subdroplets} subdroplets from droplet {droplet_id}")
+    total_subdroplets = len(droplets) - initial_droplet_count
+    logger.info(
+        f"Isometric split completed: created {total_subdroplets} subdroplets "
+        f"from droplet {source_droplet.id}"
+    )
     return droplets.copy(), new_plan
 
 # =============================================================================
@@ -2378,6 +2486,339 @@ def _validate_isometric_inputs(steps: List[Tuple[int, int]], logger) -> None:
         if not isinstance(step, tuple) or len(step) != 2 or not all(isinstance(x, int) for x in step):
             logger.error(f"Invalid step at index {i}: '{step}'. Must be a tuple of two integers (x, y)")
             raise ValueError(f"Invalid step at index {i}: '{step}'. Must be a tuple of two integers (x, y)")
+        row_delta, col_delta = step
+        if (row_delta == 0) == (col_delta == 0):
+            raise ValueError(
+                f"Invalid isometric split step {i + 1}: {list(step)}. Each step "
+                "must be one non-zero axis-aligned [row_delta, col_delta] "
+                "displacement; exactly one component must be zero."
+            )
+
+
+def _isometric_dimension_requirements(
+    steps: List[Tuple[int, int]],
+) -> Tuple[int, int]:
+    """Return height/width divisors required by the recursive split axes."""
+    row_bisections = sum(1 for row_delta, _ in steps if row_delta != 0)
+    column_bisections = sum(1 for _, col_delta in steps if col_delta != 0)
+    return 2 ** row_bisections, 2 ** column_bisections
+
+
+def _compatible_isometric_rectangles(
+    electrode_count: int,
+    steps: List[Tuple[int, int]],
+) -> List[Dict[str, int]]:
+    """List same-electrode rectangles compatible with every requested split."""
+    required_height, required_width = _isometric_dimension_requirements(steps)
+    candidates = []
+    for height in range(1, electrode_count + 1):
+        if electrode_count % height:
+            continue
+        width = electrode_count // height
+        if height % required_height or width % required_width:
+            continue
+        candidates.append(
+            {
+                "height": height,
+                "width": width,
+                "electrode_count": electrode_count,
+                "required_height_multiple": required_height,
+                "required_width_multiple": required_width,
+            }
+        )
+    return candidates
+
+
+def _isometric_geometry_diagnostics(
+    source_droplet: Droplet,
+    steps: List[Tuple[int, int]],
+) -> Dict:
+    shape = set(source_droplet.shape)
+    rows = [row for row, _ in shape]
+    cols = [col for _, col in shape]
+    height = max(rows) - min(rows) + 1 if rows else 0
+    width = max(cols) - min(cols) + 1 if cols else 0
+    required_height, required_width = _isometric_dimension_requirements(steps)
+    compatible = _compatible_isometric_rectangles(len(shape), steps)
+    return {
+        "reason": "isometric_split_geometry_incompatible",
+        "droplet_id": int(source_droplet.id),
+        "source_origin": list(source_droplet.origin_corner),
+        "source_shape": [list(item) for item in sorted(shape)],
+        "source_electrode_count": len(shape),
+        "source_bounding_box": {"height": height, "width": width},
+        "source_full_rectangle": bool(shape) and len(shape) == height * width,
+        "steps": [list(step) for step in steps],
+        "required_height_multiple": required_height,
+        "required_width_multiple": required_width,
+        "compatible_same_electrode_rectangles": compatible,
+        "plan_mutated": False,
+        "droplet_state_mutated": False,
+    }
+
+
+def _format_isometric_geometry_error(
+    source_droplet: Droplet,
+    steps: List[Tuple[int, int]],
+    diagnostics: Dict,
+    *,
+    failed_step: Optional[int] = None,
+    failed_branch: Optional[int] = None,
+    failed_axis: Optional[str] = None,
+    force_failed: bool = False,
+) -> str:
+    bbox = diagnostics["source_bounding_box"]
+    compatible = diagnostics.get("compatible_same_electrode_rectangles") or []
+    dimensions = [f"{item['height']}x{item['width']}" for item in compatible]
+    failure_location = ""
+    if failed_step is not None:
+        failure_location = (
+            f" Failure occurred at recursive step {failed_step}, branch "
+            f"{failed_branch}, split axis {failed_axis}."
+        )
+    if force_failed and not compatible:
+        recovery = (
+            " force_isometric_shape=true was requested, but no rectangular "
+            "footprint with the same electrode count can satisfy these recursive "
+            "axes. Change the number/order of split steps or first create a "
+            "compatible product with plan_merge(forced_width=..., "
+            "forced_height=...). force_isometric_shape cannot add or remove "
+            "liquid volume/electrodes. No plan or droplet state was changed."
+        )
+    elif force_failed:
+        recovery = (
+            " force_isometric_shape=true was requested, but no compatible "
+            "same-electrode rectangle could be placed without leaving the matrix, "
+            "touching forbidden electrodes, or colliding with another droplet/body "
+            "or vital_space. No plan or droplet state was changed. Inspect "
+            "reshape_blockers, move the listed blockers or move the source to a "
+            "clear area, then retry; do not delete/recreate an executed product."
+        )
+    elif dimensions:
+        recovery = (
+            " Compatible same-electrode rectangles are "
+            f"{dimensions}. Retry plan_isometric_split with the same droplet_id "
+            "and steps plus force_isometric_shape=true to append an explicit "
+            "collision-checked reshape frame before splitting. This preserves "
+            "electrode count; inspect and execute the resulting plan. Do not "
+            "delete/recreate an executed product."
+        )
+    else:
+        recovery = (
+            " No rectangular footprint with the same electrode count can satisfy "
+            "these recursive axes. Change the number/order of split steps or first "
+            "create a compatible product with plan_merge(forced_width=..., "
+            "forced_height=...). force_isometric_shape cannot add or remove liquid "
+            "volume/electrodes."
+        )
+    return (
+        "Isometric split rejected before plan mutation: "
+        f"droplet {source_droplet.id}, origin={list(source_droplet.origin_corner)}, "
+        f"electrodes={diagnostics['source_electrode_count']}, "
+        f"shape={diagnostics['source_shape']}, "
+        f"bounding_box={bbox['height']}x{bbox['width']}, "
+        f"full_rectangle={str(diagnostics['source_full_rectangle']).lower()}, "
+        f"steps={[list(step) for step in steps]}, required_height_multiple="
+        f"{diagnostics['required_height_multiple']}, required_width_multiple="
+        f"{diagnostics['required_width_multiple']}."
+        f"{failure_location}{recovery}"
+    )
+
+
+def _nearest_isometric_reshape(
+    source_droplet: Droplet,
+    steps: List[Tuple[int, int]],
+    matrix: np.ndarray,
+    droplets: List[Droplet],
+    active_droplet_ids: Optional[Set[int]] = None,
+) -> Dict:
+    """Find the closest safe same-electrode rectangle for an isometric split."""
+    current_positions = get_droplet_positions(
+        source_droplet,
+        source_droplet.origin_corner,
+    )
+    matrix_rows, matrix_cols = matrix.shape[:2]
+    dimension_candidates = _compatible_isometric_rectangles(
+        len(source_droplet.shape),
+        steps,
+    )
+    ranked = []
+    blockers = []
+
+    current_center_row_twice = sum(2 * row for row, _ in current_positions)
+    current_center_col_twice = sum(2 * col for _, col in current_positions)
+    position_count = max(1, len(current_positions))
+
+    for dimensions in dimension_candidates:
+        height = dimensions["height"]
+        width = dimensions["width"]
+        if height > matrix_rows or width > matrix_cols:
+            blockers.append(
+                {
+                    **dimensions,
+                    "reason": "rectangle_larger_than_matrix",
+                    "matrix_shape": [matrix_rows, matrix_cols],
+                }
+            )
+            continue
+
+        possible_rows = {
+            row - offset
+            for row, _ in current_positions
+            for offset in range(height)
+            if 0 <= row - offset <= matrix_rows - height
+        }
+        possible_cols = {
+            col - offset
+            for _, col in current_positions
+            for offset in range(width)
+            if 0 <= col - offset <= matrix_cols - width
+        }
+        if not possible_rows:
+            possible_rows = {min(max(source_droplet.origin_corner[0], 0), matrix_rows - height)}
+        if not possible_cols:
+            possible_cols = {min(max(source_droplet.origin_corner[1], 0), matrix_cols - width)}
+
+        for origin_row in sorted(possible_rows):
+            for origin_col in sorted(possible_cols):
+                absolute_shape = {
+                    (origin_row + row, origin_col + col)
+                    for row in range(height)
+                    for col in range(width)
+                }
+                forbidden = sorted(
+                    [row, col]
+                    for row, col in absolute_shape
+                    if matrix[row, col] < 0
+                )
+                candidate = create_droplet(
+                    droplet_id=source_droplet.id,
+                    origin=(origin_row, origin_col),
+                    target=(origin_row, origin_col),
+                    width=width,
+                    height=height,
+                    priority=source_droplet.priority,
+                    vital_space=source_droplet.vital_space,
+                )
+                collision_ids = sorted(
+                    int(other.id)
+                    for other in droplets
+                    if other.id != source_droplet.id
+                    and (
+                        active_droplet_ids is None
+                        or int(other.id) in active_droplet_ids
+                    )
+                    and check_vital_space_conflict(
+                        candidate,
+                        candidate.origin_corner,
+                        other,
+                        other.origin_corner,
+                    )
+                )
+                if forbidden or collision_ids:
+                    blockers.append(
+                        {
+                            "height": height,
+                            "width": width,
+                            "origin": [origin_row, origin_col],
+                            "forbidden_electrodes": forbidden[:12],
+                            "blocking_droplet_ids": collision_ids,
+                        }
+                    )
+                    continue
+
+                changed = len(current_positions.symmetric_difference(absolute_shape))
+                candidate_center_row_twice = (2 * origin_row + height - 1) * position_count
+                candidate_center_col_twice = (2 * origin_col + width - 1) * position_count
+                center_shift_score = (
+                    abs(candidate_center_row_twice - current_center_row_twice)
+                    + abs(candidate_center_col_twice - current_center_col_twice)
+                )
+                score = (
+                    changed,
+                    center_shift_score,
+                    abs(height - width),
+                    height,
+                    width,
+                    origin_row,
+                    origin_col,
+                )
+                ranked.append(
+                    (
+                        score,
+                        {
+                            **dimensions,
+                            "origin": [origin_row, origin_col],
+                            "shape": [
+                                [row, col]
+                                for row in range(height)
+                                for col in range(width)
+                            ],
+                            "changed_electrodes": changed,
+                            "removed_electrodes": len(current_positions - absolute_shape),
+                            "added_electrodes": len(absolute_shape - current_positions),
+                        },
+                    )
+                )
+
+    ranked.sort(key=lambda item: item[0])
+    return {
+        "selected": ranked[0][1] if ranked else None,
+        "candidates": [item[1] for item in ranked[:8]],
+        "blockers": blockers[:20],
+    }
+
+
+def _validate_isometric_split_geometry(
+    source_droplet: Droplet,
+    steps: List[Tuple[int, int]],
+    logger,
+) -> None:
+    """Preflight every recursive bisection without mutating droplets or plans."""
+    branch_shapes = [set(source_droplet.shape)]
+    for step_index, (row_delta, col_delta) in enumerate(steps, start=1):
+        next_shapes = []
+        for branch_index, shape in enumerate(branch_shapes, start=1):
+            sub_shapes = _split_shape_equally(
+                shape,
+                2,
+                col_delta,
+                row_delta,
+                logger,
+            )
+            if len(sub_shapes) != 2:
+                split_axis = "left/right columns" if col_delta else "top/bottom rows"
+                diagnostics = _isometric_geometry_diagnostics(
+                    source_droplet,
+                    steps,
+                )
+                diagnostics.update(
+                    {
+                        "failed_recursive_step": step_index,
+                        "failed_branch": branch_index,
+                        "failed_axis": split_axis,
+                        "failed_branch_shape": [list(item) for item in sorted(shape)],
+                    }
+                )
+                message = _format_isometric_geometry_error(
+                    source_droplet,
+                    steps,
+                    diagnostics,
+                    failed_step=step_index,
+                    failed_branch=branch_index,
+                    failed_axis=split_axis,
+                )
+                logger.error(message)
+                raise IsometricSplitGeometryError(message, diagnostics)
+            next_shapes.extend(
+                {
+                    (row - min(item_row for item_row, _ in sub_shape),
+                     col - min(item_col for _, item_col in sub_shape))
+                    for row, col in sub_shape
+                }
+                for sub_shape in sub_shapes
+            )
+        branch_shapes = next_shapes
 
 def _validate_no_overlap(final_position: Tuple[int, int], new_droplet_shape: Set[Tuple[int, int]],
                         reservoir_corner: Tuple[int, int], updated_reservoir_shape: Set[Tuple[int, int]], logger) -> None:
@@ -2492,6 +2933,13 @@ def _split_shape_equally(shape: Set[Tuple[int, int]], num_parts: int, dx: int = 
 
     height = max_row - min_row + 1
     width = max_col - min_col + 1
+
+    if num_electrodes != height * width:
+        logger.warning(
+            "Cannot isometrically split a non-rectangular footprint: "
+            f"electrodes={num_electrodes}, bounding_box={height}x{width}"
+        )
+        return []
 
     # Try to find rectangular splits
     sub_shapes = []

@@ -2,6 +2,7 @@ import os
 import time
 
 import cv2
+from droplogic.output_paths import output_path
 
 
 class SegmentedVideoWriter:
@@ -24,7 +25,7 @@ class SegmentedVideoWriter:
         self.segment_output_dir = None
 
     def configure(self, filename, fps, segment_duration_seconds=None, segment_frame_limit=None):
-        self.filename = filename
+        self.filename = str(output_path("recordings", filename)) if filename else None
         self.fps = fps
         self.segment_duration_seconds = (
             float(segment_duration_seconds) if segment_duration_seconds else None

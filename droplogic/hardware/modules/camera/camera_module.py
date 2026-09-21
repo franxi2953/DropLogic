@@ -31,7 +31,11 @@ class CameraModule:
 
     def capture_image(self, save_path="results/0.bmp", display=False, save=False):
         """Captures an image and returns it."""
-        return self.camera.capture_image(save_path, display)
+        return self.camera.capture_image(save_path, display, save)
+
+    def capture_fresh_frame(self, exposure_time, timeout_seconds=10.0):
+        """Capture after a fresh camera acquisition boundary."""
+        return self.camera.capture_fresh_frame(exposure_time, timeout_seconds)
 
     ## ===================== PARAMETER SETTERS ===================== ##
 

@@ -7,21 +7,35 @@ all DropLogic modules with configurable levels and consistent formatting.
 
 import logging
 import os
-import tempfile
+from droplogic.output_paths import default_log_file, output_path
 from typing import Optional
 
 
 def _default_log_file() -> str:
     """Return a writable default log path independent of the process cwd."""
-    configured = os.environ.get("DROPLOGIC_LOG_FILE")
-    if configured:
-        return os.path.abspath(os.path.expanduser(configured))
+    return str(default_log_file())
 
-    root = (
-        os.environ.get("DROPLOGIC_LOG_DIR")
-        or os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "DropLogic", "logs")
-    )
-    return os.path.join(os.path.abspath(os.path.expanduser(root)), "droplogic_debug.log")
+
+def reconfigure_output_logging():
+    """Reopen only library-managed handlers, preserving user-added handlers."""
+    for logger in list(logging.Logger.manager.loggerDict.values()):
+        if not isinstance(logger, logging.Logger):
+            continue
+        for handler in list(logger.handlers):
+            filename = getattr(handler, "_droplogic_output_name", None)
+            if not filename:
+                continue
+            path = _default_log_file() if filename == "droplogic_debug.log" else str(output_path("logs", filename))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            replacement = logging.FileHandler(path)
+            replacement._droplogic_output_name = filename
+            replacement.setLevel(handler.level)
+            replacement.setFormatter(handler.formatter)
+            for filter_ in handler.filters:
+                replacement.addFilter(filter_)
+            logger.removeHandler(handler)
+            logger.addHandler(replacement)
+            handler.close()
 
 
 def setup_droplogic_logger(
@@ -43,6 +57,7 @@ def setup_droplogic_logger(
     Returns:
         Configured logger instance
     """
+    managed = log_file is None
     if log_file is None:
         log_file = _default_log_file()
     else:
@@ -68,6 +83,8 @@ def setup_droplogic_logger(
     
     # File handler
     file_handler = logging.FileHandler(log_file)
+    if managed:
+        file_handler._droplogic_output_name = "droplogic_debug.log"
     file_handler.setLevel(level)
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)

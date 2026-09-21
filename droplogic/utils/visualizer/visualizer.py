@@ -7,6 +7,7 @@ import numpy as np
 import sys
 import os
 import platform
+from collections import deque
 from queue import Queue, Empty
 
 
@@ -138,6 +139,13 @@ class StreamerVisualizer:
         self.raw_frame_updated_at = None
         self.proc_frame_sequence = 0
         self.proc_frame_updated_at = None
+        self._capture_timestamps = deque(maxlen=120)
+        self._processed_timestamps = deque(maxlen=120)
+        self.capture_error_count = 0
+        self.last_capture_seconds = None
+        self.max_capture_seconds = 0.0
+        self.last_processing_seconds = None
+        self.max_processing_seconds = 0.0
         self.thread = None
         self.capture_thread = None
         self.processor_thread = None
@@ -276,6 +284,7 @@ class StreamerVisualizer:
                 dev = self.device
 
             if dev is not None:
+                capture_started = time.monotonic()
                 try:
                     # Check if device has a capture_lock (like CameraV1)
                     if hasattr(dev, 'capture_lock'):
@@ -295,6 +304,12 @@ class StreamerVisualizer:
                             self.frame_sequence += 1
                             self.raw_frame = raw
                             self.raw_frame_updated_at = time.time()
+                            self.last_capture_seconds = time.monotonic() - capture_started
+                            self.max_capture_seconds = max(
+                                self.max_capture_seconds,
+                                self.last_capture_seconds,
+                            )
+                            self._capture_timestamps.append(self.raw_frame_updated_at)
                         self._process_event.set()
                     else:
                         # If frame is None (camera closed), clear the frames
@@ -312,6 +327,7 @@ class StreamerVisualizer:
                         self.proc_frame = None
                         self.raw_frame_updated_at = None
                         self.proc_frame_updated_at = None
+                        self.capture_error_count += 1
 
             # Frame rate pacing (e.g., 50 ms = 20 fps)
             # time.sleep(self.exposure_time)
@@ -329,6 +345,7 @@ class StreamerVisualizer:
                 raw = self.raw_frame.copy()
 
             try:
+                processing_started = time.monotonic()
                 processed = self.internal_frame_processor(raw.copy())
                 if self.external_frame_processor is not None:
                     processed = self.external_frame_processor(processed)
@@ -340,6 +357,12 @@ class StreamerVisualizer:
                     self.proc_frame = processed
                     self.proc_frame_sequence = sequence
                     self.proc_frame_updated_at = time.time()
+                    self.last_processing_seconds = time.monotonic() - processing_started
+                    self.max_processing_seconds = max(
+                        self.max_processing_seconds,
+                        self.last_processing_seconds,
+                    )
+                    self._processed_timestamps.append(self.proc_frame_updated_at)
                     last_processed_sequence = sequence
 
     def _display_loop(self, stop_condition=None):
@@ -926,13 +949,41 @@ class StreamerVisualizer:
                     sequence = raw_sequence
                     updated_at = self.raw_frame_updated_at
                     source = "raw"
+            now = time.time()
             return {
                 "source": source,
                 "sequence": sequence,
                 "raw_sequence": raw_sequence,
                 "processed_sequence": proc_sequence,
                 "updated_at": updated_at,
+                "raw_frame_age_seconds": (
+                    max(0.0, now - self.raw_frame_updated_at)
+                    if self.raw_frame_updated_at is not None
+                    else None
+                ),
+                "processed_frame_age_seconds": (
+                    max(0.0, now - self.proc_frame_updated_at)
+                    if self.proc_frame_updated_at is not None
+                    else None
+                ),
+                "processing_backlog_frames": max(0, raw_sequence - proc_sequence),
+                "capture_fps": self._timestamp_rate(self._capture_timestamps),
+                "processed_fps": self._timestamp_rate(self._processed_timestamps),
+                "last_capture_seconds": self.last_capture_seconds,
+                "max_capture_seconds": self.max_capture_seconds,
+                "last_processing_seconds": self.last_processing_seconds,
+                "max_processing_seconds": self.max_processing_seconds,
+                "capture_error_count": int(self.capture_error_count),
             }
+
+    @staticmethod
+    def _timestamp_rate(timestamps):
+        if timestamps is None or len(timestamps) < 2:
+            return 0.0
+        elapsed = float(timestamps[-1]) - float(timestamps[0])
+        if elapsed <= 0:
+            return 0.0
+        return round((len(timestamps) - 1) / elapsed, 3)
 
     def get_snapshot_frame(self):
         """
@@ -959,7 +1010,7 @@ class StreamerVisualizer:
         )
         return empty_frame
 
-    def stop(self):
+    def stop(self, timeout_seconds=35.0):
         self.flag_exit.set()
         self._process_event.set()
         self._headless_active = False
@@ -971,17 +1022,27 @@ class StreamerVisualizer:
             except Exception:
                 pass
 
+        deadline = time.monotonic() + max(0.0, timeout_seconds)
+        alive = []
         for thread_name in ("capture_thread", "processor_thread", "display_thread", "thread"):
             thread = getattr(self, thread_name, None)
             if thread and thread is not current_thread and thread.is_alive():
-                thread.join(timeout=0.75)
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
                 if thread.is_alive():
+                    alive.append(thread_name)
                     self.logger.warning(
                         "%s thread for %s did not stop before timeout",
                         thread_name,
                         self.window_name,
                     )
 
+        if alive:
+            # Retain references and the stop flag so start() cannot create a
+            # second consumer while the old capture is blocked in SDK IO.
+            raise TimeoutError(
+                f"Streamer threads did not stop: {alive}. "
+                "Capture was not restarted; retry after camera IO has finished."
+            )
         if self.thread is self.display_thread:
             self.thread = None
         self.display_thread = None
@@ -1179,7 +1240,8 @@ class MatrixVisualizer:
             return False
 
         try:
-            output_path = os.path.abspath(str(output_path))
+            from droplogic.output_paths import output_path as resolve_output
+            output_path = str(resolve_output("snapshots", output_path))
             output_dir = os.path.dirname(output_path)
             if output_dir:
                 os.makedirs(output_dir, exist_ok=True)

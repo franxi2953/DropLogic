@@ -6,7 +6,14 @@ supporting split-recombine cycles and 2D looped motion patterns.
 """
 
 from typing import List, Tuple, Optional, Set, Dict, Any
-from .common import Droplet, DropletPlan, create_droplet, get_droplet_positions, relax_droplet_shape
+from .common import (
+    Droplet,
+    DropletPlan,
+    create_droplet,
+    get_droplet_positions,
+    get_droplet_vital_area,
+    relax_droplet_shape,
+)
 from .splitting import isometric_split
 from .move import move
 import numpy as np
@@ -80,6 +87,13 @@ def mix(droplets: List[Droplet],
         active_droplets = [d for d in droplets if d.id in last_frame_active]
     else:
         active_droplets = droplets
+
+    if target_droplet.id not in {d.id for d in active_droplets}:
+        raise ValueError(
+            f"Cannot mix inactive droplet {target_droplet.id}. "
+            "plan_mix only operates on droplets active in the latest plan frame; "
+            f"currently active droplet ids are {sorted(d.id for d in active_droplets)}."
+        )
     
     new_plan.active_droplets_per_frame.append([d.id for d in active_droplets])
 
@@ -90,7 +104,14 @@ def mix(droplets: List[Droplet],
     if mode == "split_recombine":
         logger.debug("Entering split mode")
         updated_droplets, new_plan = _mix_split_recombine(
-            active_droplets, target_droplet, cycles, split_area, new_plan, logger, original_droplet_ids
+            active_droplets,
+            target_droplet,
+            cycles,
+            split_area,
+            new_plan,
+            logger,
+            original_droplet_ids,
+            mixing_area_size=mixing_area_size,
         )
     elif mode == "2d_loop":
         logger.debug("Entering 2D loop")
@@ -104,7 +125,7 @@ def mix(droplets: List[Droplet],
     new_plan.frame_count = len(new_plan.frames)
 
     # Extend trajectories to match frame count
-    for droplet_id, trajectory in new_plan.droplet_trajectories.items():
+    for _trajectory_droplet_id, trajectory in new_plan.droplet_trajectories.items():
         while len(trajectory) < new_plan.frame_count:
             trajectory.append(trajectory[-1] if trajectory else (0, 0))
 
@@ -113,10 +134,20 @@ def mix(droplets: List[Droplet],
 
 
 def _mix_split_recombine(active_droplets: List[Droplet], target_droplet: Droplet, cycles: int,
-                        split_area: Optional[Set[Tuple[int, int]]], plan: DropletPlan, logger, original_droplet_ids: Set[int]) -> Tuple[List[Droplet], DropletPlan]:
+                        split_area: Optional[Set[Tuple[int, int]]], plan: DropletPlan, logger,
+                        original_droplet_ids: Set[int],
+                        mixing_area_size: Optional[int] = None) -> Tuple[List[Droplet], DropletPlan]:
     """Execute split-recombine mixing cycles."""
     current_droplets = active_droplets.copy()
     current_droplet_id = target_droplet.id
+    # ``isometric_split`` deliberately emits only the source/child droplets in
+    # its standalone plan.  A mix is different: every other currently active
+    # droplet must remain electrically active and logically present while the
+    # target is split and recombined.
+    stationary_droplets = [
+        droplet for droplet in active_droplets
+        if droplet.id != target_droplet.id
+    ]
 
     for cycle in range(cycles):
         logger.debug(f"Starting split-recombine cycle {cycle + 1}/{cycles}")
@@ -145,8 +176,15 @@ def _mix_split_recombine(active_droplets: List[Droplet], target_droplet: Droplet
 
                 # Extend plan with split frames (forward sequence)
                 for i, frame in enumerate(split_plan.frames[1:], 1):  # i starts from 1
-                    plan.frames.append(frame)
-                    plan.active_droplets_per_frame.append(split_plan.active_droplets_per_frame[i])
+                    plan.frames.append(
+                        _overlay_stationary_droplets(frame, stationary_droplets)
+                    )
+                    plan.active_droplets_per_frame.append(
+                        _include_stationary_active_ids(
+                            split_plan.active_droplets_per_frame[i],
+                            stationary_droplets,
+                        )
+                    )
 
                 # Update trajectories (forward)
                 for droplet_id, trajectory in split_plan.droplet_trajectories.items():
@@ -159,8 +197,15 @@ def _mix_split_recombine(active_droplets: List[Droplet], target_droplet: Droplet
                 reverse_frames = split_plan.frames[-2::-1]  # Reverse frames, skip the last frame (already added)
                 reverse_active = split_plan.active_droplets_per_frame[-2::-1]
                 for frame, active_ids in zip(reverse_frames, reverse_active):
-                    plan.frames.append(frame)
-                    plan.active_droplets_per_frame.append(list(active_ids))
+                    plan.frames.append(
+                        _overlay_stationary_droplets(frame, stationary_droplets)
+                    )
+                    plan.active_droplets_per_frame.append(
+                        _include_stationary_active_ids(
+                            active_ids,
+                            stationary_droplets,
+                        )
+                    )
 
                 # Update trajectories with reverse sequence
                 for droplet_id, trajectory in split_plan.droplet_trajectories.items():
@@ -228,12 +273,51 @@ def _mix_split_recombine(active_droplets: List[Droplet], target_droplet: Droplet
 
             except Exception as e:
                 logger.warning(f"Split failed in cycle {cycle + 1}: {e}, switching to 2D loop")
-                return _mix_2d_loop(current_droplets, target_droplet, cycles - cycle, plan, logger)
+                # Keep this fallback explicit: the 2D-loop signature has grown
+                # over time, so positional arguments here can silently shift
+                # ``plan``/``logger`` into the wrong parameters.
+                return _mix_2d_loop(
+                    current_droplets,
+                    target_droplet,
+                    cycles - cycle,
+                    mixing_area_size=mixing_area_size,
+                    plan=plan,
+                    logger=logger,
+                )
         else:
             logger.debug(f"Cannot split droplet {current_droplet_id}, switching to 2D loop for remaining cycles")
-            return _mix_2d_loop(current_droplets, target_droplet, cycles - cycle, plan, logger)
+            return _mix_2d_loop(
+                current_droplets,
+                target_droplet,
+                cycles - cycle,
+                mixing_area_size=mixing_area_size,
+                plan=plan,
+                logger=logger,
+            )
 
     return current_droplets, plan
+
+
+def _overlay_stationary_droplets(
+    frame: np.ndarray,
+    stationary_droplets: List[Droplet],
+) -> np.ndarray:
+    """Return a split frame with every unrelated active droplet held in place."""
+    composed = frame.copy()
+    for droplet in stationary_droplets:
+        for row, col in get_droplet_positions(droplet, droplet.origin_corner):
+            if 0 <= row < composed.shape[0] and 0 <= col < composed.shape[1]:
+                composed[row, col] = 1
+    return composed
+
+
+def _include_stationary_active_ids(
+    active_ids: List[int],
+    stationary_droplets: List[Droplet],
+) -> List[int]:
+    """Merge split-child ids with stationary ids without duplicates."""
+    combined = list(active_ids) + [droplet.id for droplet in stationary_droplets]
+    return list(dict.fromkeys(combined))
 
 
 def _mix_2d_loop(active_droplets: List[Droplet], target_droplet: Droplet, cycles: int,
@@ -247,6 +331,12 @@ def _mix_2d_loop(active_droplets: List[Droplet], target_droplet: Droplet, cycles
     area_matrix = base_matrix if base_matrix is not None else plan.frames[-1]
     mixing_area = _define_mixing_area(target_droplet, mixing_area_size, area_matrix, logger)
     logger.debug(f"Mixing area: {mixing_area}")
+    _validate_mixing_clearance(
+        active_droplets,
+        target_droplet,
+        mixing_area,
+        area_matrix,
+    )
 
     # Calculate corner positions for the loop
     min_row, max_row, min_col, max_col = mixing_area
@@ -695,6 +785,66 @@ def _define_mixing_area(droplet: Droplet, mixing_area_size: Optional[int], matri
 
     logger.debug(f"Defined mixing area (size {area_size}, final {max_row-min_row+1}x{max_col-min_col+1}): rows [{min_row}, {max_row}], cols [{min_col}, {max_col}]")
     return (min_row, max_row, min_col, max_col)
+
+
+def _validate_mixing_clearance(
+    active_droplets: List[Droplet],
+    target_droplet: Droplet,
+    mixing_area: Tuple[int, int, int, int],
+    matrix: np.ndarray,
+) -> None:
+    """Reject mixing corridors that collide with bodies or vital spaces.
+
+    The previous area shrinker only looked at occupied matrix cells and could
+    leave a corridor too small (or geometrically unsafe) without explaining
+    why.  Validate every lattice position used by the perimeter path against
+    the other active droplets before appending any frames.
+    """
+    min_row, max_row, min_col, max_col = mixing_area
+    shape_rows = max((row for row, _ in target_droplet.shape), default=0) + 1
+    shape_cols = max((col for _, col in target_droplet.shape), default=0) + 1
+    if (max_row - min_row + 1) < shape_rows or (max_col - min_col + 1) < shape_cols:
+        raise ValueError(
+            "Mixing corridor is too small for the target droplet footprint; "
+            "choose a larger clear mixing_area_size or move blockers first."
+        )
+
+    corners = [
+        (min_row, min_col),
+        (min_row, max_col),
+        (max_row, max_col),
+        (max_row, min_col),
+        (min_row, min_col),
+    ]
+    path_positions = set()
+    current = target_droplet.origin_corner
+    for corner in corners:
+        path_positions.update(_calculate_direct_path(current, corner))
+        current = corner
+    path_positions.add(tuple(target_droplet.origin_corner))
+
+    for other in active_droplets:
+        if other.id == target_droplet.id:
+            continue
+        other_body = get_droplet_positions(other, other.origin_corner)
+        other_vital = get_droplet_vital_area(other, other.origin_corner)
+        body_hits = set()
+        vital_hits = set()
+        for position in path_positions:
+            target_body = get_droplet_positions(target_droplet, position)
+            body_hits.update(target_body & other_body)
+            vital_hits.update(target_body & other_vital)
+        if body_hits or vital_hits:
+            blockers = []
+            if body_hits:
+                blockers.append(f"direct body collision at {sorted(body_hits)[:5]}")
+            if vital_hits:
+                blockers.append(f"droplet {other.id} vital_space overlap at {sorted(vital_hits)[:5]}")
+            raise ValueError(
+                f"Mixing corridor for droplet {target_droplet.id} is blocked by "
+                f"droplet {other.id}: {'; '.join(blockers)}. Move the blocker "
+                "or choose a larger clear mixing_area_size before retrying."
+            )
 
 
 def _move_to_area_border(droplet: Droplet, mixing_area: Tuple[int, int, int, int],

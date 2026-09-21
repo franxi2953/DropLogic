@@ -8,6 +8,7 @@ Supports dynamic plan modification during execution.
 import copy
 import threading
 import time
+import uuid
 import logging
 import json
 import os
@@ -69,6 +70,7 @@ class PlanExecutor:
         """
         self.system = system
         self.advanced_drop = advanced_drop
+        self.execution_id = None
 
         # Threading components
         self.executor_thread: Optional[threading.Thread] = None
@@ -236,6 +238,7 @@ class PlanExecutor:
             )
 
             # Update execution parameters
+            self.execution_id = uuid.uuid4().hex
             self.frame_delay = frame_delay
             self.verify_positions = verify_positions
             self.enable_visualizers = enable_visualizers
@@ -491,17 +494,18 @@ class PlanExecutor:
         return False
 
     def _normalize_save_paths(self, save_to_file):
+        from droplogic.output_paths import output_path
         if not save_to_file:
             return []
         if isinstance(save_to_file, (str, bytes, os.PathLike)):
-            return [os.fspath(save_to_file)]
+            return [str(output_path("plans", save_to_file))]
         if isinstance(save_to_file, Iterable):
             paths = []
             for path in save_to_file:
                 if path:
-                    paths.append(os.fspath(path))
+                    paths.append(str(output_path("plans", path)))
             return paths
-        return [os.fspath(save_to_file)]
+        return [str(output_path("plans", save_to_file))]
 
     def _build_save_payload(self):
         droplets_to_save = list(self.advanced_drop.droplets)
@@ -793,6 +797,7 @@ class PlanExecutor:
                         self._save_plan_snapshot(self.save_file_paths)
 
                 if self.current_plan:
+                    self.execution_id = uuid.uuid4().hex
                     self.state.is_executing = True
                     # Clear breakpoint signal when resuming
                     self.breakpoint_reached.clear()
@@ -815,6 +820,7 @@ class PlanExecutor:
         """Get current execution status."""
         with self.execution_lock:
             return {
+                'execution_id': self.execution_id,
                 'is_executing': self.state.is_executing,
                 'current_frame': self.state.current_frame,
                 'total_frames': self.state.total_frames,
@@ -1097,7 +1103,8 @@ class PlanExecutor:
             parent = os.path.dirname(os.path.abspath(first_path))
             if parent:
                 return parent
-        return os.getcwd()
+        from droplogic.output_paths import output_path
+        return str(output_path("diagnostics", "."))
 
     def _write_timeout_report(self, report: Dict[str, Any]) -> str:
         """Append a timeout diagnostic report to disk."""

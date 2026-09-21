@@ -41,6 +41,7 @@ merge_debug.json
 # Machine-specific local configuration/calibration copies
 local_config*.json
 config.local.json
+config.toml
 calibration_data.json
 *.runtime-state.json
 

@@ -5,10 +5,11 @@ import tempfile
 import threading
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 
-from droplogic.mcp.runtime import DropLogicMCPRuntime
+from droplogic.mcp.runtime import DropLogicMCPError, DropLogicMCPRuntime
 from droplogic.utils.advanced_drop import AdvancedDrop
 from droplogic.utils.advanced_drop.common import (
     DropletPlan,
@@ -17,7 +18,13 @@ from droplogic.utils.advanced_drop.common import (
     get_droplet_positions,
 )
 from droplogic.utils.advanced_drop.merge import merge
-from droplogic.utils.advanced_drop.splitting import reservoir_extraction
+from droplogic.utils.advanced_drop.splitting import (
+    IsometricSplitGeometryError,
+    isometric_split,
+    reservoir_extraction,
+)
+from droplogic.utils.advanced_drop.mixing import mix
+from droplogic.utils.advanced_drop.feedback import DropletPositionValidator
 from droplogic.utils.advanced_drop.validation import (
     build_merge_product_shape,
     merge_failure_recommendation,
@@ -60,6 +67,309 @@ def make_plan(droplets, active_ids):
         targets_reached={},
         event_id_per_frame=[],
     )
+
+
+class IsometricSplitRegressionTests(unittest.TestCase):
+    def test_mix_split_recombine_falls_back_to_2d_loop_with_named_arguments(self):
+        source = make_droplet(8, (40, 40), {(0, 0), (0, 1), (1, 0)})
+        updated, plan = mix([source], MATRIX, 8, mode="split_recombine", cycles=1)
+        self.assertEqual(updated[0].id, 8)
+        self.assertGreater(plan.frame_count, 1)
+
+    def test_mix_split_recombine_preserves_unrelated_active_droplets(self):
+        droplets = [
+            make_droplet(5, (20, 20)),
+            make_droplet(6, (20, 90)),
+            make_droplet(7, (60, 60)),
+            make_droplet(8, (90, 90)),
+        ]
+        existing_plan = make_plan(droplets, active_ids=[5, 6, 7, 8])
+
+        updated, plan = mix(
+            droplets,
+            existing_plan.frames[-1],
+            7,
+            mode="split_recombine",
+            cycles=1,
+            existing_plan=existing_plan,
+            base_matrix=np.zeros_like(MATRIX),
+        )
+
+        self.assertEqual({droplet.id for droplet in updated}, {5, 6, 7, 8})
+        self.assertEqual(set(plan.active_droplets_per_frame[-1]), {5, 6, 7, 8})
+        for active_ids in plan.active_droplets_per_frame:
+            self.assertTrue({5, 6, 8}.issubset(set(active_ids)))
+        for droplet_id in (5, 6, 8):
+            droplet = next(d for d in updated if d.id == droplet_id)
+            footprint = get_droplet_positions(droplet, droplet.origin_corner)
+            self.assertTrue(
+                all(plan.frames[-1][row, col] == 1 for row, col in footprint)
+            )
+
+    def test_mix_rejects_inactive_target_without_mutating_plan(self):
+        droplets = [make_droplet(5, (20, 20)), make_droplet(7, (60, 60))]
+        existing_plan = make_plan(droplets, active_ids=[5])
+        original_frame = existing_plan.frames[-1].copy()
+
+        with self.assertRaisesRegex(ValueError, r"Cannot mix inactive droplet 7"):
+            mix(
+                droplets,
+                existing_plan.frames[-1],
+                7,
+                existing_plan=existing_plan,
+            )
+
+        np.testing.assert_array_equal(existing_plan.frames[-1], original_frame)
+        self.assertEqual(existing_plan.active_droplets_per_frame[-1], [5])
+
+    def test_activation_frame_rejects_inactive_metadata_ids_without_appending(self):
+        droplets = [make_droplet(5, (20, 20)), make_droplet(6, (20, 90))]
+        plan = make_plan(droplets, active_ids=[5])
+        runtime = object.__new__(DropLogicMCPRuntime)
+        runtime.system = SimpleNamespace(
+            advanced_drop=SimpleNamespace(plan=plan),
+        )
+
+        with self.assertRaises(DropLogicMCPError) as raised:
+            runtime.plan_activation_frame(
+                event_data={"droplet_ids": [5, 6], "note": "restore controls"}
+            )
+
+        error = raised.exception
+        self.assertEqual(
+            error.payload["reason"],
+            "activation_frame_cannot_reactivate_inactive_droplets",
+        )
+        self.assertEqual(error.payload["inactive_requested_droplet_ids"], [6])
+        self.assertFalse(error.payload["frame_appended"])
+        self.assertIn("metadata only", str(error))
+        self.assertEqual(len(plan.frames), 1)
+
+    def test_activation_frame_allows_active_ids_as_metadata_only(self):
+        droplets = [make_droplet(5, (20, 20))]
+        plan = make_plan(droplets, active_ids=[5])
+        runtime = object.__new__(DropLogicMCPRuntime)
+        runtime.system = SimpleNamespace(
+            advanced_drop=SimpleNamespace(plan=plan),
+        )
+        captured = {}
+
+        def fake_plan(primitive, arguments, background):
+            captured.update(
+                primitive=primitive,
+                arguments=arguments,
+                background=background,
+            )
+            return {"ok": True}
+
+        runtime._plan_advanced_drop_primitive = fake_plan
+
+        result = runtime.plan_activation_frame(
+            event_type="hold",
+            event_data={"droplet_ids": ["5"], "note": "metadata"},
+        )
+
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(captured["primitive"], "push_frame")
+        self.assertEqual(captured["arguments"]["event_type"], "hold")
+        self.assertEqual(captured["arguments"]["event_data"]["droplet_ids"], ["5"])
+
+    def test_activation_frame_uses_registered_droplets_before_first_frame(self):
+        droplets = [make_droplet(5, (20, 20))]
+        empty_plan = DropletPlan(
+            frames=[],
+            frame_count=0,
+            droplet_trajectories={},
+            active_droplets_per_frame=[],
+            events=[],
+            planning_success=True,
+            conflicts_resolved=[],
+            targets_reached={},
+            event_id_per_frame=[],
+        )
+        runtime = object.__new__(DropLogicMCPRuntime)
+        runtime.system = SimpleNamespace(
+            advanced_drop=SimpleNamespace(plan=empty_plan, droplets=droplets),
+        )
+        runtime._plan_advanced_drop_primitive = lambda *args, **kwargs: {"ok": True}
+
+        self.assertEqual(
+            runtime.plan_activation_frame(event_data={"droplet_ids": [5]}),
+            {"ok": True},
+        )
+
+    def test_rejects_non_rectangular_source_before_mutation(self):
+        source = make_droplet(8, (40, 40), build_merge_product_shape(8))
+        droplets = [source]
+        original_shape = set(source.shape)
+        original_ids = [droplet.id for droplet in droplets]
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"rejected before plan mutation.*droplet 8.*full_rectangle=false",
+        ):
+            isometric_split(droplets, MATRIX, 8, [(0, 4)], new_droplet_id=9)
+
+        self.assertEqual(source.shape, original_shape)
+        self.assertEqual([droplet.id for droplet in droplets], original_ids)
+
+    def test_non_rectangular_error_exposes_geometry_and_force_retry(self):
+        source = make_droplet(8, (40, 40), build_merge_product_shape(8))
+
+        with self.assertRaises(IsometricSplitGeometryError) as raised:
+            isometric_split([source], MATRIX, 8, [(0, 4)], new_droplet_id=9)
+
+        error = raised.exception
+        self.assertEqual(
+            error.diagnostics["reason"],
+            "isometric_split_geometry_incompatible",
+        )
+        self.assertEqual(error.diagnostics["source_electrode_count"], 8)
+        self.assertEqual(
+            error.diagnostics["source_shape"],
+            [list(item) for item in sorted(build_merge_product_shape(8))],
+        )
+        self.assertEqual(error.diagnostics["required_width_multiple"], 2)
+        self.assertIn(
+            {"height": 2, "width": 4, "electrode_count": 8,
+             "required_height_multiple": 1, "required_width_multiple": 2},
+            error.diagnostics["compatible_same_electrode_rectangles"],
+        )
+        self.assertIn("force_isometric_shape=true", str(error))
+        self.assertIn("Do not delete/recreate", str(error))
+
+        runtime = object.__new__(DropLogicMCPRuntime)
+        payload = runtime._advanced_drop_failure_payload(
+            "isometric_split",
+            {"droplet_id": 8, "steps": [[0, 4]]},
+            error,
+        )
+        self.assertEqual(payload["retry"]["tool"], "plan_isometric_split")
+        self.assertTrue(payload["retry"]["allowed"])
+        self.assertTrue(payload["retry"]["arguments"]["force_isometric_shape"])
+        self.assertEqual(payload["diagnostics"], error.diagnostics)
+        self.assertIn("shape=[[0, 0]", payload["error"]["cause"])
+
+    def test_force_isometric_shape_reshapes_then_splits_without_volume_change(self):
+        source_shape = build_merge_product_shape(8)
+        source = make_droplet(8, (40, 40), source_shape)
+
+        updated, plan = isometric_split(
+            [source],
+            MATRIX,
+            8,
+            [(0, 4)],
+            new_droplet_id=9,
+            force_isometric_shape=True,
+        )
+
+        reshape_events = [event for event in plan.events if event[1] == "reshape_isometric"]
+        self.assertEqual(len(reshape_events), 1)
+        reshape_data = reshape_events[0][2]
+        self.assertEqual(reshape_data["electrode_count"], 8)
+        self.assertEqual(len(reshape_data["old_shape"]), 8)
+        self.assertEqual(len(reshape_data["new_shape"]), 8)
+        self.assertEqual(
+            set(map(tuple, reshape_data["new_shape"])),
+            {(row, col) for row in range(2) for col in range(4)},
+        )
+        children = [droplet for droplet in updated if droplet.id in {9, 10}]
+        self.assertEqual({droplet.id for droplet in children}, {9, 10})
+        self.assertEqual({len(droplet.shape) for droplet in children}, {4})
+        self.assertGreater(plan.frame_count, 2)
+        self.assertEqual(plan.active_droplets_per_frame[1], [8])
+
+    def test_force_isometric_shape_fails_when_volume_has_no_compatible_rectangle(self):
+        source = make_droplet(8, (40, 40), build_merge_product_shape(6))
+        original_shape = set(source.shape)
+
+        with self.assertRaises(IsometricSplitGeometryError) as raised:
+            isometric_split(
+                [source],
+                MATRIX,
+                8,
+                [(0, 2), (0, 2)],
+                force_isometric_shape=True,
+            )
+
+        self.assertEqual(
+            raised.exception.diagnostics["compatible_same_electrode_rectangles"],
+            [],
+        )
+        self.assertIn("cannot add or remove liquid", str(raised.exception))
+        self.assertEqual(source.shape, original_shape)
+
+    def test_force_isometric_shape_reports_collision_blockers_without_mutation(self):
+        source = make_droplet(8, (40, 40), build_merge_product_shape(8), vital_space=2)
+        blocker = make_droplet(20, (40, 48), vital_space=20)
+        original_shape = set(source.shape)
+        original_origin = source.origin_corner
+
+        with self.assertRaises(IsometricSplitGeometryError) as raised:
+            isometric_split(
+                [source, blocker],
+                MATRIX,
+                8,
+                [(0, 2)],
+                force_isometric_shape=True,
+            )
+
+        error = raised.exception
+        self.assertTrue(error.diagnostics["compatible_same_electrode_rectangles"])
+        self.assertTrue(error.diagnostics["reshape_blockers"])
+        self.assertTrue(
+            any(
+                20 in item.get("blocking_droplet_ids", [])
+                for item in error.diagnostics["reshape_blockers"]
+            )
+        )
+        self.assertIn("move the listed blockers", str(error))
+        self.assertEqual(source.shape, original_shape)
+        self.assertEqual(source.origin_corner, original_origin)
+
+    def test_force_isometric_shape_ignores_historical_inactive_droplets(self):
+        source = make_droplet(8, (40, 40), build_merge_product_shape(8), vital_space=2)
+        historical = make_droplet(20, (40, 48), vital_space=20)
+
+        updated, plan = isometric_split(
+            [source, historical],
+            MATRIX,
+            8,
+            [(0, 2)],
+            new_droplet_id=21,
+            force_isometric_shape=True,
+            active_droplet_ids={8},
+        )
+
+        self.assertEqual({droplet.id for droplet in updated}, {8, 20, 21, 22})
+        self.assertTrue(any(event[1] == "reshape_isometric" for event in plan.events))
+
+    def test_valid_rectangular_source_creates_two_children(self):
+        rectangle = {(row, col) for row in range(2) for col in range(4)}
+        source = make_droplet(8, (40, 40), rectangle)
+
+        updated, plan = isometric_split(
+            [source],
+            MATRIX,
+            8,
+            [(0, 4)],
+            new_droplet_id=9,
+        )
+
+        self.assertEqual([droplet.id for droplet in updated if droplet.id != 8], [9, 10])
+        self.assertGreater(plan.frame_count, 1)
+
+    def test_mcp_validation_rejects_empty_isometric_result(self):
+        validation = DropLogicMCPRuntime._validate_planning_primitive_result(
+            object(),
+            "isometric_split",
+            [],
+            {"planning_success": True, "targets_reached": {"8": True}},
+        )
+
+        self.assertFalse(validation["ok"])
+        self.assertEqual(validation["reason"], "isometric_split_created_no_children")
+        self.assertIn("rolled back", validation["message"])
 
 
 class MergeRegressionTests(unittest.TestCase):
@@ -1474,7 +1784,149 @@ class ExecutionSceneFrameSnapshotRegressionTests(unittest.TestCase):
         self.assertEqual(scene["droplets"][0]["bbox"]["col_min"], 10)
 
 
+class BrightfieldPresetRuntimeTests(unittest.TestCase):
+    PRESET = {
+        "streamer_source": "microscope",
+        "channel": "Brightfield",
+        "microscope_settings": {
+            "auto_exposure": False,
+            "exposure_time": 12000,
+            "gain": 0,
+        },
+        "light_settings": {
+            "light_on": True,
+            "coaxial_intensity": 30,
+            "ring_intensity": 0,
+        },
+    }
+
+    @staticmethod
+    def fake_system(preset):
+        state = {
+            "presets": {"imaging": {"microscope_brightfield": copy.deepcopy(preset)}},
+            "microscope_settings": {
+                "current_channel": "FAM",
+                "auto_exposure": True,
+                "exposure_time": 5000000,
+                "gain": 12,
+            },
+            "light_settings": {
+                "light_on": False,
+                "coaxial_intensity": 99,
+                "ring_intensity": 0,
+            },
+        }
+
+        def update_state(path, value):
+            section, key = path.split(".", 1)
+            state.setdefault(section, {})[key] = value
+            return {"success": True, "actual_value": value}
+
+        return SimpleNamespace(
+            name="BoxMini",
+            state=state,
+            update_state=update_state,
+            microscope=object(),
+            advanced_drop=SimpleNamespace(),
+            logger=None,
+        )
+
+    def test_follow_droplets_applies_complete_brightfield_preset_and_readback(self):
+        runtime = DropLogicMCPRuntime()
+        system = self.fake_system(self.PRESET)
+        runtime.system = system
+        queue_waits = []
+        runtime._wait_for_hardware_queue_empty = lambda **kwargs: queue_waits.append(kwargs) or {
+            "ok": True,
+            "pending_commands": 0,
+        }
+
+        actions = runtime._apply_microscope_imaging_preset(system, self.PRESET)
+
+        self.assertEqual(len(queue_waits), 1)
+        self.assertEqual(system.state["microscope_settings"], {
+            "current_channel": "Brightfield",
+            "auto_exposure": False,
+            "exposure_time": 12000,
+            "gain": 0,
+        })
+        self.assertEqual(system.state["light_settings"], {
+            "light_on": True,
+            "coaxial_intensity": 30,
+            "ring_intensity": 0,
+        })
+        self.assertTrue(actions[-1]["preset_readback"]["ok"])
+        self.assertTrue(runtime._actions_ok(actions))
+
+    def test_verify_droplets_forces_master_light_from_saved_preset(self):
+        system = self.fake_system(self.PRESET)
+        validator = DropletPositionValidator.__new__(DropletPositionValidator)
+        validator.system_context = system
+        validator.streamer = None
+        validator.logger = SimpleNamespace(warning=lambda *_args, **_kwargs: None)
+        validator._warmup_brightfield_frames = lambda: None
+
+        with patch("droplogic.utils.advanced_drop.feedback.time.sleep", return_value=None):
+            validator._ensure_brightfield_standard_setup()
+
+        self.assertTrue(system.state["light_settings"]["light_on"])
+        self.assertEqual(system.state["light_settings"]["coaxial_intensity"], 30)
+        self.assertEqual(system.state["microscope_settings"]["exposure_time"], 12000)
+
+
 class MeltingCurveCaptureRuntimeTests(unittest.TestCase):
+    def test_temperature_hold_timed_capture_reports_excursions(self):
+        runtime = DropLogicMCPRuntime()
+        runtime.system = SimpleNamespace(
+            state={"temperature": {"target": 25.0}},
+            update_state=lambda path, value: {"success": True, "actual_value": value},
+        )
+        runtime._wait_for_hardware_queue_empty = lambda **_kwargs: {"ok": True, "pending_commands": 0}
+        readings = iter([25.0, 26.0, 25.1, 25.0])
+        runtime._read_temperature_value = lambda: next(readings, 25.0)
+
+        result = runtime._temperature_hold_impl(
+            target_c=25.0,
+            hold_seconds=0.03,
+            tolerance_c=0.2,
+            settle_timeout_seconds=1.0,
+            sample_interval_seconds=0.01,
+            require_settle=True,
+            max_samples=20,
+            hold_policy="timed_capture",
+        )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["hold_policy"], "timed_capture")
+        self.assertGreaterEqual(result["excursion_count"], 1)
+        self.assertIn("warning", result)
+
+    def test_temperature_hold_stable_resets_after_excursion(self):
+        runtime = DropLogicMCPRuntime()
+        runtime.system = SimpleNamespace(
+            state={"temperature": {"target": 25.0}},
+            update_state=lambda path, value: {"success": True, "actual_value": value},
+        )
+        runtime._wait_for_hardware_queue_empty = lambda **_kwargs: {"ok": True, "pending_commands": 0}
+        readings = iter([25.0, 26.0, 25.0, 25.0, 25.0, 25.0])
+        runtime._read_temperature_value = lambda: next(readings, 25.0)
+
+        result = runtime._temperature_hold_impl(
+            target_c=25.0,
+            hold_seconds=0.025,
+            tolerance_c=0.2,
+            settle_timeout_seconds=1.0,
+            sample_interval_seconds=0.01,
+            require_settle=True,
+            max_samples=20,
+            hold_policy="stable",
+        )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["hold_policy"], "stable")
+        self.assertGreaterEqual(result["excursion_count"], 1)
+        self.assertGreaterEqual(result["in_tolerance_seconds"], 0.02)
+
     def test_temperature_hold_fails_if_target_rolls_back_before_waiting(self):
         runtime = DropLogicMCPRuntime()
 
