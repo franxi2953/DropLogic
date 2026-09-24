@@ -8,11 +8,13 @@ import inspect
 import json
 import os
 import sys
+import threading
 from io import TextIOWrapper
 from typing import Any, Callable, Dict, List, Optional, TypeVar
 
 
 _T = TypeVar("_T")
+_RUNTIME_CALL_LOCK = threading.RLock()
 
 def _redirect_prints_to_stderr() -> None:
     """Keep MCP stdout reserved for protocol messages."""
@@ -177,32 +179,36 @@ def _redirect_native_stdout_to_stderr():
 
 def _runtime_call(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
     """Run DropLogic code without letting hardware/library stdout corrupt stdio MCP."""
-    runtime = getattr(fn, "__self__", None)
-    tool_name = getattr(fn, "__name__", "tool")
-    starter = getattr(runtime, "on_tool_start", None)
-    if callable(starter):
-        try:
-            starter(tool_name)
-        except Exception:
-            pass
-    with contextlib.redirect_stdout(sys.stderr), _redirect_native_stdout_to_stderr():
-        try:
-            result = fn(*args, **kwargs)
-        except Exception:
-            error_hook = getattr(runtime, "on_tool_error", None)
-            if callable(error_hook):
-                try:
-                    error_hook(tool_name)
-                except Exception:
-                    pass
-            raise
-        success_hook = getattr(runtime, "on_tool_success", None)
-        if callable(success_hook):
+    # FastMCP may dispatch synchronous tools on different worker threads.
+    # The runtime owns one hardware controller and stdout redirection changes
+    # process-global state, so both must be protected as one critical section.
+    with _RUNTIME_CALL_LOCK:
+        runtime = getattr(fn, "__self__", None)
+        tool_name = getattr(fn, "__name__", "tool")
+        starter = getattr(runtime, "on_tool_start", None)
+        if callable(starter):
             try:
-                success_hook(tool_name)
+                starter(tool_name)
             except Exception:
                 pass
-        return result
+        with contextlib.redirect_stdout(sys.stderr), _redirect_native_stdout_to_stderr():
+            try:
+                result = fn(*args, **kwargs)
+            except Exception:
+                error_hook = getattr(runtime, "on_tool_error", None)
+                if callable(error_hook):
+                    try:
+                        error_hook(tool_name)
+                    except Exception:
+                        pass
+                raise
+            success_hook = getattr(runtime, "on_tool_success", None)
+            if callable(success_hook):
+                try:
+                    success_hook(tool_name)
+                except Exception:
+                    pass
+            return result
 
 
 def _import_fastmcp():
