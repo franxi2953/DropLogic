@@ -9,7 +9,7 @@ State integrity:
 Isometric split:
 - `plan_isometric_split` requires a rectangular footprint that can be recursively bisected into two equal coherent rectangles along every requested axis.
 - Each item in `steps` is one non-zero axis-aligned `[row_delta, col_delta]`. One item performs one 1-to-2 split; two items recursively produce four children. Do not encode two child directions as separate opposing steps.
-- An incompatibility error reports the relative shape, electrode count, bounding box, failing step/axis, required divisibility, and compatible same-electrode rectangle dimensions.
+- An incompatibility error reports the relative shape, electrode count, bounding box, failing step/axis, required divisibility, compatible same-electrode rectangle dimensions, and exact retry arguments.
 - When compatible dimensions are offered and there is clear space, retry once with `force_isometric_shape=true`. It chooses the nearest safe same-electrode rectangle, appends an explicit `reshape_isometric` frame, and then splits. Inspect the reshape before execution. It fails without mutation if every placement is out of bounds, forbidden, or blocked by another droplet or vital space.
 - If no compatible rectangle exists, change the recursive axes or form a compatible rectangle upstream with `plan_merge(forced_width=..., forced_height=...)`; do not loop over equivalent `steps` encodings.
 
@@ -23,6 +23,6 @@ Merge:
 - Move non-merge droplets away from the merge target first. Prefer an open hub roughly 4-8 electrodes from nearby droplets, then execute the merge before mixing or final routing.
 - A default merged product can be compact but non-rectangular. If it will later be split isometrically, request compatible dimensions before executing the merge, for example `forced_width=4, forced_height=2` for eight electrodes.
 - If `primitive_validation.merge_target_validation` fails, move its `blocker_parking_suggestions` first. Otherwise retry with `suggested_target.retry_arguments` when present, falling back to `suggested_target.target` only when retry arguments are absent.
-- A successful merge returns the merged droplet id. Merged-away inputs can remain in `droplets_summary()` as history, but `active=false` and absence from `plan.active_droplet_ids` mean they are not planning candidates.
+- A successful merge returns the merged droplet id. Merged-away inputs can remain in `droplets_summary()` as history, but `active=false` and absence from `plan.active_droplet_ids` mean they are not planning candidates or collision blockers.
 
 After any failed split, mix, or merge, refresh `execution_status_summary(include_droplets=true, include_plan=true)` and reason from the last executed frame. An unexecuted failed plan is not physical position evidence. Load `agent-guide/14-routing-collisions-recovery.md` when blockers must be moved or routing must be repaired.

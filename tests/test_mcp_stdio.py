@@ -25,11 +25,11 @@ def test_native_stdout_redirect_allows_tool_when_stderr_handle_is_invalid() -> N
 
 def test_isometric_split_mcp_contract_exposes_forced_reshape() -> None:
     runtime_signature = inspect.signature(DropLogicMCPRuntime.plan_isometric_split)
-    assert "force_isometric" in runtime_signature.parameters
-    assert runtime_signature.parameters["force_isometric"].default is False
+    assert "force_isometric_shape" in runtime_signature.parameters
+    assert runtime_signature.parameters["force_isometric_shape"].default is False
 
     server_source = inspect.getsource(server.build_server)
     assert "def plan_isometric_split(" in server_source
-    assert "force_isometric: bool = False" in server_source
-    assert "sequence of relative ``[d_row, d_col]``" in server_source
-    assert "vectors, not absolute child destinations" in server_source
+    assert "force_isometric_shape: bool = False" in server_source
+    assert "steps item is one non-zero axis-aligned [row_delta, col_delta]" in server_source
+    assert "not a pair of opposing child vectors" in server_source

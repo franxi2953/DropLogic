@@ -1,5 +1,5 @@
 ## Planning And Execution Rhythm
-When Dashboard orchestration tools are present, prefer `dashboard_wait_for_event` using a start result's `dashboard_operation.event_types` and `filter`. This covers execution, breakpoints/waits, and background planning. End the turn after arming; inspect the terminal outcome on wakeup. Without Dashboard, use MCP status tools and the recommended wait/timeline intervals below. Never infer current execution completion from an earlier wait job: check `wait_scope`, `execution_id`, and `executor_status`.
+When Dashboard orchestration tools are present, prefer `dashboard_wait_for_event` using a start result's `dashboard_operation.event_types` and `filter`. This covers execution, breakpoints/waits, background planning, imaging, and temperature work. End the turn after arming; inspect the terminal outcome on wakeup. Without Dashboard, use MCP status tools and the recommended wait/timeline intervals below. Never infer current completion from an earlier wait job: check its operation/execution identity and current status.
 
 Planning only changes logical state. Hardware moves only through `execute_segment_to_breakpoint`, `start_plan`, `resume_plan`, or explicit hardware calls.
 
@@ -47,4 +47,4 @@ Planning primitive tools:
 - Use `plan_isometric_split(...)`, `plan_mix(...)`, and `plan_merge(...)` for those named operations.
 - These tools only append/update the logical plan. Always inspect the tool result before execution. Call `plan_summary()` separately only when the preceding result lacks required evidence, is ambiguous, or explicit debugging/inspection was requested.
 - For `plan_reservoir_extraction`, `plan_isometric_split`, `plan_mix`, and `plan_merge`, treat `ok=false`, `primitive_validation.ok=false`, `result=null`, or `planning_success=false` as a failed primitive. Do not execute it, do not continue as if it succeeded, and do not use it as completion evidence.
-- Load `agent-guide/13-split-mix-merge-geometry.md` before split, mix, or merge work. Load `agent-guide/14-routing-collisions-recovery.md` for target validation, crossings, blockers, or failed-plan recovery. Do not substitute repeated trial calls for the relevant detailed guide.
+- Load `agent-guide/13-split-mix-merge-geometry.md` before split, mix, or merge work. Load `agent-guide/14-routing-collisions-recovery.md` for target validation, crossings, blockers, or failed-plan/route recovery. Do not substitute repeated trial calls for the relevant detailed guide.

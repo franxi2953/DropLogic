@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
 from droplogic.mcp.context_store import DropLogicMCPContextStore
 
@@ -125,6 +126,61 @@ class GuideContextSelectionTests(unittest.TestCase):
         self.assertIn("Do not call `plan_summary()` again", rhythm)
         self.assertIn("embedded plan summary", extraction)
         self.assertIn("keep the logical droplet because the liquid may still be present", extraction)
+
+    def test_geometry_and_routing_guides_preserve_specialized_rules(self) -> None:
+        store = DropLogicMCPContextStore("boxmini")
+
+        geometry = store.read_text("agent-guide/13-split-mix-merge-geometry.md")["content"]
+        routing = store.read_text("agent-guide/14-routing-collisions-recovery.md")["content"]
+
+        self.assertIn("force_isometric_shape=true", geometry)
+        self.assertIn("Move blockers to open parking positions", geometry)
+        self.assertIn("active=false", geometry)
+        self.assertIn("targets_reached", routing)
+        self.assertIn("wider-than-tall footprint vertically", routing)
+        self.assertIn("do not delete them", routing)
+
+    def test_execution_guide_does_not_duplicate_geometry_or_routing_details(self) -> None:
+        store = DropLogicMCPContextStore("boxmini")
+        execution = store.read_text("agent-guide/06-planning-execution-rhythm.md")["content"]
+
+        self.assertLess(len(execution), 12_000)
+        self.assertNotIn("force_isometric_shape=true", execution)
+        self.assertNotIn("blocker_parking_suggestions", execution)
+        self.assertNotIn("SIPP reserves every active", execution)
+        self.assertIn("agent-guide/13-split-mix-merge-geometry.md", execution)
+        self.assertIn("agent-guide/14-routing-collisions-recovery.md", execution)
+
+    def test_pinned_guide_has_bounded_universal_summary_and_routes_new_shards(self) -> None:
+        store = DropLogicMCPContextStore("boxmini")
+        guide = store.read_text("agent-guide.md")["content"]
+        start = guide.index("## Always-Pinned Summary")
+        end = guide.index("\n## Guide Expansion Protocol", start)
+        summary = guide[start:end]
+
+        self.assertLess(len(summary), 4_000)
+        self.assertIn("active goal and fresh MCP state", summary)
+        self.assertIn("one physical segment at a time", summary)
+        self.assertIn("whole_chip_camera", summary)
+        self.assertIn("event wakeup", summary)
+        self.assertIn("agent-guide/13-split-mix-merge-geometry.md", guide)
+        self.assertIn("agent-guide/14-routing-collisions-recovery.md", guide)
+
+    def test_guide_index_does_not_publish_stale_character_counts(self) -> None:
+        index_path = (
+            Path(__file__).resolve().parents[1]
+            / "droplogic"
+            / "mcp"
+            / "context"
+            / "boxmini"
+            / "agent-guide"
+            / "index.md"
+        )
+        index = index_path.read_text(encoding="utf-8")
+
+        self.assertNotIn(" chars)", index)
+        self.assertIn("agent-guide/13-split-mix-merge-geometry.md", index)
+        self.assertIn("agent-guide/14-routing-collisions-recovery.md", index)
 
 
 if __name__ == "__main__":
