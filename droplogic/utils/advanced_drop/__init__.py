@@ -1136,6 +1136,8 @@ class AdvancedDrop:
                             linear_vital_space: Optional[int] = None,
                             linear_post_separation_steps: Optional[int] = 3,
                             remove_duplicate_frames: bool = False,
+                            split_anchor: str = "edge_center",
+                            split_offset: Tuple[int, int] = (0, 0),
                             **kwargs):
         """
         Extract a droplet from a reservoir.
@@ -1153,10 +1155,16 @@ class AdvancedDrop:
                     - steps=(-5, 0): Move 5 steps north (up)
                     - steps=(0, 5): Move 5 steps east (right)
                     - steps=(3, -2): Move 3 steps south (down) and 2 steps west (left)
-            split_size: Size of the central droplet as (height, width) for 1to3, or shape as set for 1to2.
+            split_size: Size of the central droplet as (height, width) for 1to3.
                         For 1to3: (height, width) of central droplet to extract, centered in reservoir.
-                        For 1to2: Set of relative coordinates from reservoir corner.
-                        None = use default (1, 1) for 1to3 or {(0, 0)} for 1to2
+                        For 1to2: rectangles and explicit topologies are centered on
+                        the extraction edge by default.
+                        None = use default (1, 1), edge-centered for 1to2.
+            split_anchor: ``edge_center`` by default; use ``exact`` only for a
+                          deliberately positioned extraction.
+            split_offset: Relative offset from edge centre, default (0, 0). In
+                          exact mode, the normalized shape's exact reservoir-relative
+                          top-left.
             new_droplet_id: ID for the new droplet (None = auto-generate next available ID)
             halo_size: Size of unactivated electrode halo around extracted droplet (1to2 only)
             separation_steps: Number of steps for moving droplets to separate from each other (1to3 only)
@@ -1200,6 +1208,8 @@ class AdvancedDrop:
             linear_direction=linear_direction,
             linear_vital_space=linear_vital_space,
             linear_post_separation_steps=linear_post_separation_steps,
+            split_anchor=split_anchor,
+            split_offset=split_offset,
             **kwargs
         )
 
@@ -1212,6 +1222,8 @@ class AdvancedDrop:
             "new_droplet_ids": new_ids,
             "steps": steps,
             "split_size": split_size,
+            "split_anchor": split_anchor,
+            "split_offset": split_offset,
             "new_droplet_id": new_droplet_id,
             "halo_size": halo_size,
             "separation_steps": separation_steps,
@@ -1443,6 +1455,7 @@ class AdvancedDrop:
                 "target_corner": d.target_corner,
                 "shape": set(d.shape),
                 "electrode_count": getattr(d, "electrode_count", None),
+                "vital_space": getattr(d, "vital_space", None),
             }
             for d in pre_droplets
         }
@@ -1457,6 +1470,8 @@ class AdvancedDrop:
                 droplet.shape = set(snapshot["shape"])
                 if snapshot["electrode_count"] is not None:
                     droplet.electrode_count = snapshot["electrode_count"]
+                if snapshot["vital_space"] is not None:
+                    droplet.vital_space = snapshot["vital_space"]
             self.droplets.clear()
             self.droplets.extend(pre_droplets)
 

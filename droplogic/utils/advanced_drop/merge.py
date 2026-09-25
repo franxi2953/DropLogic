@@ -138,6 +138,21 @@ def _earliest_docking_frame(docking: Tuple[int, int], merging: List[Droplet]) ->
     return max(_manhattan(d.origin_corner, docking) for d in merging)
 
 
+def _merge_product_vital_space(
+    merging: List[Droplet],
+    target_droplet: Optional[Droplet] = None,
+) -> int:
+    """Preserve the strictest vital-space requirement of every liquid input."""
+    inputs = list(merging)
+    if target_droplet is not None:
+        inputs.append(target_droplet)
+    values = [
+        int(getattr(droplet, "vital_space", 1) or 0)
+        for droplet in inputs
+    ]
+    return max(values, default=1)
+
+
 def _activate_static_target_in_plan(
     plan: DropletPlan,
     target_id: int,
@@ -239,6 +254,10 @@ def merge(
 
     # ---- Final footprint & docking (travel_point) ----
     total_electrodes = sum(len(d.shape) for d in merging) + (len(target_droplet.shape) if update_existing else 0)
+    merged_vital_space = _merge_product_vital_space(
+        merging,
+        target_droplet=target_droplet,
+    )
 
     # Build pruned N×N relative to target_corner (as upper-left), then relax
     square_rel = _build_square_pruned_shape(total_electrodes)
@@ -463,6 +482,7 @@ def merge(
         merged_droplet.shape = square_rel
         merged_droplet.electrode_count = total_e
         merged_droplet.origin_corner = merged_corner
+        merged_droplet.vital_space = merged_vital_space
         logger.debug(
             f"[MERGE DEBUG] updated existing droplet id={merged_droplet.id} at {merged_corner}, size={len(square_rel)}"
         )
@@ -474,6 +494,7 @@ def merge(
             merged_corner,
             merged_corner,
             shape=square_rel,
+            vital_space=merged_vital_space,
         )
         merged_droplet.electrode_count = total_e
         merged_droplet.shape = square_rel

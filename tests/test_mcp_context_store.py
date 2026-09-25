@@ -101,6 +101,20 @@ class GuideContextSelectionTests(unittest.TestCase):
         self.assertIn("saves no substitute preview frame", imaging_guide)
         self.assertNotIn("buffer", imaging_guide.lower())
 
+    def test_large_droplets_skip_automated_vision_unless_human_approval_was_requested(self) -> None:
+        store = DropLogicMCPContextStore("boxmini")
+
+        pinned = store.read_text("agent-guide.md")["content"]
+        imaging = store.read_text("agent-guide/10-imaging-light-vision.md")["content"]
+        diagnostics = store.read_text("agent-guide/09-execution-view-modes-diagnostics.md")["content"]
+
+        for guide in (pinned, imaging, diagnostics):
+            self.assertIn("exceeds `3", guide)
+            self.assertIn("explicitly requested human approval", guide)
+        self.assertIn("do not use `verify_droplets`", imaging)
+        self.assertIn("Otherwise skip automated verification", imaging)
+        self.assertIn("treat its result as inconclusive", imaging)
+
     def test_reservoir_guides_require_full_campaign_budget_before_creation(self) -> None:
         store = DropLogicMCPContextStore("boxmini")
 
@@ -111,6 +125,30 @@ class GuideContextSelectionTests(unittest.TestCase):
         self.assertIn("20 products of `2 x 2`", injection_guide)
         self.assertIn("before `create_droplet`", injection_guide)
         self.assertIn("This is a preflight decision", extraction_guide)
+
+    def test_guides_preserve_virtual_twin_lineage_for_new_droplets(self) -> None:
+        store = DropLogicMCPContextStore("boxmini")
+
+        pinned = store.read_text("agent-guide.md")["content"]
+        injection = store.read_text(
+            "agent-guide/07-droplets-reservoirs-injection.md"
+        )["content"]
+        extraction = store.read_text("agent-guide/08-reservoir-extraction.md")["content"]
+        rhythm = store.read_text(
+            "agent-guide/06-planning-execution-rhythm.md"
+        )["content"]
+
+        self.assertIn("virtual twin of the real cartridge", pinned)
+        self.assertIn("never create a droplet from nothing", pinned)
+        self.assertIn("explicitly documented state recovery", pinned)
+        self.assertIn("warn that a logical registration can be out of sync", pinned)
+        self.assertIn("do not create liquid", injection)
+        self.assertIn("saved checkpoint", injection)
+        self.assertIn("virtual twin may diverge", injection)
+        self.assertIn("derived from an active source", injection)
+        self.assertIn("normal way to bring a new liquid-bearing droplet", extraction)
+        self.assertIn("only for entries supported by that comparison", rhythm)
+        self.assertIn("warn before using an uncertain reconstruction", rhythm)
 
     def test_guides_pool_simple_work_and_gate_visual_validation(self) -> None:
         store = DropLogicMCPContextStore("boxmini")
@@ -181,6 +219,34 @@ class GuideContextSelectionTests(unittest.TestCase):
         self.assertNotIn(" chars)", index)
         self.assertIn("agent-guide/13-split-mix-merge-geometry.md", index)
         self.assertIn("agent-guide/14-routing-collisions-recovery.md", index)
+
+    def test_guides_minimize_redundant_checks_and_choose_extraction_mode_by_batch(self) -> None:
+        store = DropLogicMCPContextStore("boxmini")
+
+        pinned = store.read_text("agent-guide.md")["content"]
+        extraction = store.read_text("agent-guide/08-reservoir-extraction.md")["content"]
+
+        self.assertIn("avoid equivalent state reads", pinned)
+        self.assertIn("targeted checks needed", pinned)
+        self.assertIn("preferred for one or a few products", extraction)
+        self.assertIn("preferred fast extraction for larger batches", extraction)
+        self.assertIn("geometric centre of the extraction edge", extraction)
+        self.assertIn("omit `split_anchor` and `split_offset`", extraction)
+        self.assertIn("`split_anchor=\"exact\"` only", extraction)
+        self.assertIn("remains valid when the protocol deliberately requires symmetric division", extraction)
+        self.assertIn("Never split isometrically from an edge-near source", extraction)
+
+        routing = store.read_text(
+            "agent-guide/07-droplets-reservoirs-injection.md"
+        )["content"]
+        split_geometry = store.read_text(
+            "agent-guide/13-split-mix-merge-geometry.md"
+        )["content"]
+        self.assertIn("at least about `5` electrodes of inward margin", pinned)
+        self.assertIn("retain at least about `5` electrodes", routing)
+        self.assertIn("appropriate for deliberate symmetric division", split_geometry)
+        self.assertIn("Do not use it while the source is near", split_geometry)
+        self.assertIn("inherits the largest `vital_space`", split_geometry)
 
 
 if __name__ == "__main__":

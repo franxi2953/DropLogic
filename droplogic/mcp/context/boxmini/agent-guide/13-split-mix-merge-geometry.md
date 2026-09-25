@@ -8,6 +8,7 @@ State integrity:
 
 Isometric split:
 - `plan_isometric_split` requires a rectangular footprint that can be recursively bisected into two equal coherent rectangles along every requested axis.
+- It is appropriate for deliberate symmetric division. Do not use it while the source is near a cartridge edge: first move the source inward far enough for its footprint, `vital_space`, and every symmetric child displacement. Every child footprint and intermediate trajectory must remain inside the matrix.
 - Each item in `steps` is one non-zero axis-aligned `[row_delta, col_delta]`. One item performs one 1-to-2 split; two items recursively produce four children. Do not encode two child directions as separate opposing steps.
 - An incompatibility error reports the relative shape, electrode count, bounding box, failing step/axis, required divisibility, compatible same-electrode rectangle dimensions, and exact retry arguments.
 - When compatible dimensions are offered and there is clear space, retry once with `force_isometric_shape=true`. It chooses the nearest safe same-electrode rectangle, appends an explicit `reshape_isometric` frame, and then splits. Inspect the reshape before execution. It fails without mutation if every placement is out of bounds, forbidden, or blocked by another droplet or vital space.
@@ -21,6 +22,7 @@ Mixing:
 
 Merge:
 - Move non-merge droplets away from the merge target first. Prefer an open hub roughly 4-8 electrodes from nearby droplets, then execute the merge before mixing or final routing.
+- The merged product inherits the largest `vital_space` of every liquid input, including an existing target droplet. Treat the returned merged `vital_space` as authoritative and never delete/recreate a product merely to rebind this metadata.
 - A default merged product can be compact but non-rectangular. If it will later be split isometrically, request compatible dimensions before executing the merge, for example `forced_width=4, forced_height=2` for eight electrodes.
 - If `primitive_validation.merge_target_validation` fails, move its `blocker_parking_suggestions` first. Otherwise retry with `suggested_target.retry_arguments` when present, falling back to `suggested_target.target` only when retry arguments are absent.
 - A successful merge returns the merged droplet id. Merged-away inputs can remain in `droplets_summary()` as history, but `active=false` and absence from `plan.active_droplet_ids` mean they are not planning candidates or collision blockers.

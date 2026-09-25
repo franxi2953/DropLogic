@@ -198,6 +198,46 @@ class IsometricSplitRegressionTests(unittest.TestCase):
             {"ok": True},
         )
 
+    def test_mcp_reservoir_extraction_forwards_centered_placement_contract(self):
+        runtime = object.__new__(DropLogicMCPRuntime)
+        calls = []
+
+        def fake_plan(primitive, arguments, **kwargs):
+            calls.append((primitive, arguments, kwargs))
+            return {"ok": True}
+
+        runtime._plan_advanced_drop_primitive = fake_plan
+
+        runtime.plan_reservoir_extraction(
+            reservoir_droplet_id=1,
+            split_mode="1to2",
+            steps=[0, 8],
+            split_size=[1, 3],
+        )
+        runtime.plan_reservoir_extraction(
+            reservoir_droplet_id=1,
+            split_mode="1to2",
+            steps=[0, 8],
+            split_size=[[0, 0], [0, 1], [0, 2]],
+            split_anchor="exact",
+            split_offset=[1, 2],
+        )
+
+        self.assertEqual(calls[0][0], "reservoir_extraction")
+        self.assertEqual(calls[0][1]["split_anchor"], "edge_center")
+        self.assertEqual(calls[0][1]["split_offset"], [0, 0])
+        self.assertEqual(calls[1][1]["split_anchor"], "exact")
+        self.assertEqual(calls[1][1]["split_offset"], [1, 2])
+
+        normalized = runtime._normalize_advanced_drop_arguments(
+            "reservoir_extraction",
+            calls[1][1],
+        )
+        self.assertEqual(normalized["steps"], (0, 8))
+        self.assertEqual(normalized["split_size"], {(0, 0), (0, 1), (0, 2)})
+        self.assertEqual(normalized["split_anchor"], "exact")
+        self.assertEqual(normalized["split_offset"], (1, 2))
+
     def test_rejects_non_rectangular_source_before_mutation(self):
         source = make_droplet(8, (40, 40), build_merge_product_shape(8))
         droplets = [source]
@@ -359,6 +399,69 @@ class IsometricSplitRegressionTests(unittest.TestCase):
         self.assertEqual([droplet.id for droplet in updated if droplet.id != 8], [9, 10])
         self.assertGreater(plan.frame_count, 1)
 
+    def test_rejects_child_trajectory_outside_matrix_without_mutation(self):
+        rectangle = {(row, col) for row in range(2) for col in range(4)}
+        source = make_droplet(8, (40, 1), rectangle)
+        droplets = [source]
+        original_shape = set(source.shape)
+        original_origin = source.origin_corner
+
+        with self.assertRaises(IsometricSplitGeometryError) as raised:
+            isometric_split(
+                droplets,
+                MATRIX,
+                8,
+                [(0, 4)],
+                new_droplet_id=9,
+            )
+
+        self.assertEqual(
+            raised.exception.diagnostics["reason"],
+            "isometric_split_path_out_of_bounds",
+        )
+        self.assertIn("No droplet or plan state was changed", str(raised.exception))
+        self.assertEqual([droplet.id for droplet in droplets], [8])
+        self.assertEqual(source.shape, original_shape)
+        self.assertEqual(source.origin_corner, original_origin)
+
+        runtime = object.__new__(DropLogicMCPRuntime)
+        payload = runtime._advanced_drop_failure_payload(
+            "isometric_split",
+            {"droplet_id": 8, "steps": [[0, 4]]},
+            raised.exception,
+        )
+        self.assertTrue(payload["retry"]["allowed"])
+        self.assertEqual(
+            payload["retry"]["arguments"],
+            {"droplet_id": 8, "steps": [[0, 4]]},
+        )
+        self.assertIn("Move the source farther", payload["retry"]["instruction"])
+
+    def test_forced_reshape_rejects_out_of_bounds_children_before_mutation(self):
+        source_shape = build_merge_product_shape(8)
+        source = make_droplet(8, (40, 1), source_shape)
+        droplets = [source]
+        original_shape = set(source.shape)
+        original_origin = source.origin_corner
+
+        with self.assertRaises(IsometricSplitGeometryError) as raised:
+            isometric_split(
+                droplets,
+                MATRIX,
+                8,
+                [(0, 4)],
+                new_droplet_id=9,
+                force_isometric_shape=True,
+            )
+
+        self.assertEqual(
+            raised.exception.diagnostics["reason"],
+            "isometric_split_path_out_of_bounds",
+        )
+        self.assertEqual([droplet.id for droplet in droplets], [8])
+        self.assertEqual(source.shape, original_shape)
+        self.assertEqual(source.origin_corner, original_origin)
+
     def test_mcp_validation_rejects_empty_isometric_result(self):
         validation = DropLogicMCPRuntime._validate_planning_primitive_result(
             object(),
@@ -398,6 +501,8 @@ class MergeRegressionTests(unittest.TestCase):
 
         self.assertEqual(new_plan.targets_reached, {102: True, 103: True})
         self.assertIn(203, {droplet.id for droplet in updated})
+        merged = next(droplet for droplet in updated if droplet.id == 203)
+        self.assertEqual(merged.vital_space, 2)
         self.assertEqual(new_plan.droplet_trajectories[102][-1], (55, 40))
         self.assertEqual(new_plan.droplet_trajectories[103][-1], (55, 40))
         self.assertEqual(new_plan.droplet_trajectories[203][-1], (55, 40))
@@ -470,10 +575,10 @@ class MergeRegressionTests(unittest.TestCase):
         self.assertTrue(validation["ok"])
         self.assertNotIn("suggested_target", validation)
 
-    def test_core_merge_validation_uses_new_product_default_vital_space(self):
+    def test_core_merge_validation_inherits_largest_input_vital_space(self):
         droplets = [
             make_droplet(1, (0, 0), {(0, 0)}, vital_space=2),
-            make_droplet(9, (12, 10), {(0, 0)}, vital_space=1),
+            make_droplet(9, (14, 10), {(0, 0)}, vital_space=1),
         ]
 
         validation = validate_merge_target_layout(
@@ -485,9 +590,9 @@ class MergeRegressionTests(unittest.TestCase):
         )
 
         self.assertTrue(validation["ok"])
-        self.assertEqual(validation["merged_vital_space"], 1)
+        self.assertEqual(validation["merged_vital_space"], 2)
 
-    def test_core_merge_validation_preserves_existing_target_zero_vital_space(self):
+    def test_core_merge_validation_uses_maximum_with_existing_target(self):
         unit_shape = {(0, 0)}
         droplets = [
             make_droplet(1, (0, 0), unit_shape, vital_space=1),
@@ -504,7 +609,7 @@ class MergeRegressionTests(unittest.TestCase):
         )
 
         self.assertTrue(validation["ok"])
-        self.assertEqual(validation["merged_vital_space"], 0)
+        self.assertEqual(validation["merged_vital_space"], 1)
         issue_types = {issue["type"] for issue in validation["blocking_issues"]}
         self.assertNotIn("merge_target_vital_space_conflict", issue_types)
 
@@ -731,7 +836,9 @@ class OneToTwoExtractionRegressionTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "direct overlap with droplet 200"):
             reservoir_extraction(
-                droplets, MATRIX, 100, "1to2", steps=(0, -7), split_size={(0, 0)}, existing_plan=plan
+                droplets, MATRIX, 100, "1to2", steps=(0, -7),
+                split_size={(0, 0)}, existing_plan=plan,
+                split_anchor="exact", split_offset=(0, 0),
             )
 
         self.assertEqual(reservoir.shape, original_shape)
@@ -744,7 +851,9 @@ class OneToTwoExtractionRegressionTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, r"step 5 position \(40, 35\)"):
             reservoir_extraction(
-                droplets, MATRIX, 100, "1to2", steps=(0, -9), split_size={(0, 0)}, existing_plan=plan
+                droplets, MATRIX, 100, "1to2", steps=(0, -9),
+                split_size={(0, 0)}, existing_plan=plan,
+                split_anchor="exact", split_offset=(0, 0),
             )
 
     def test_rejects_vital_space_conflict_without_direct_overlap(self):
@@ -753,10 +862,12 @@ class OneToTwoExtractionRegressionTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "vital-space conflict with droplet 200"):
             reservoir_extraction(
-                droplets, MATRIX, 100, "1to2", steps=(0, -7), split_size={(0, 0)}, existing_plan=plan
+                droplets, MATRIX, 100, "1to2", steps=(0, -7),
+                split_size={(0, 0)}, existing_plan=plan,
+                split_anchor="exact", split_offset=(0, 0),
             )
 
-    def test_default_product_is_extracted_from_the_reservoir_center(self):
+    def test_default_product_is_extracted_from_the_center_of_the_exit_edge(self):
         reservoir_shape = {(row, col) for row in range(5) for col in range(5)}
         reservoir = make_droplet(100, (40, 40), reservoir_shape, vital_space=0)
         droplets = [reservoir]
@@ -766,7 +877,147 @@ class OneToTwoExtractionRegressionTests(unittest.TestCase):
 
         extracted = next(droplet for droplet in updated if droplet.id != 100)
         self.assertEqual(extracted.shape, {(0, 0)})
-        self.assertEqual(extracted.origin_corner, (42, 36))
+        self.assertEqual(extracted.origin_corner, (42, 34))
+
+    def test_tuple_product_is_centered_on_each_extraction_edge(self):
+        cases = [
+            ((0, 8), (42, 52)),
+            ((0, -8), (42, 32)),
+            ((8, 0), (52, 42)),
+            ((-8, 0), (32, 42)),
+        ]
+        for steps, expected_origin in cases:
+            with self.subTest(steps=steps):
+                reservoir_shape = {
+                    (row, col) for row in range(6) for col in range(6)
+                }
+                reservoir = make_droplet(
+                    100,
+                    (40, 40),
+                    reservoir_shape,
+                    vital_space=0,
+                )
+                droplets = [reservoir]
+                plan = make_plan(droplets, active_ids=[100])
+
+                updated, _ = reservoir_extraction(
+                    droplets,
+                    MATRIX,
+                    100,
+                    "1to2",
+                    steps=steps,
+                    split_size=(2, 2),
+                    existing_plan=plan,
+                )
+
+                extracted = next(
+                    droplet for droplet in updated if droplet.id != 100
+                )
+                self.assertEqual(extracted.origin_corner, expected_origin)
+                self.assertEqual(extracted.shape, SHAPE_2X2)
+
+    def test_explicit_topology_is_centered_by_default(self):
+        reservoir_shape = {
+            (row, col) for row in range(4) for col in range(7)
+        }
+        reservoir = make_droplet(
+            100,
+            (24, 8),
+            reservoir_shape,
+            vital_space=0,
+        )
+        droplets = [reservoir]
+        plan = make_plan(droplets, active_ids=[100])
+
+        updated, extraction_plan = reservoir_extraction(
+            droplets,
+            MATRIX,
+            100,
+            "1to2",
+            steps=(0, 16),
+            split_size={(0, 0), (0, 1), (0, 2)},
+            existing_plan=plan,
+        )
+
+        extracted = next(droplet for droplet in updated if droplet.id != 100)
+        self.assertEqual(extracted.origin_corner, (25, 28))
+        self.assertEqual(
+            extraction_plan.droplet_trajectories[extracted.id][0],
+            (25, 12),
+        )
+
+    def test_center_offset_is_relative_to_default_edge_center(self):
+        reservoir_shape = {
+            (row, col) for row in range(6) for col in range(6)
+        }
+        reservoir = make_droplet(100, (40, 40), reservoir_shape, vital_space=0)
+        droplets = [reservoir]
+        plan = make_plan(droplets, active_ids=[100])
+
+        updated, _ = reservoir_extraction(
+            droplets,
+            MATRIX,
+            100,
+            "1to2",
+            steps=(0, 8),
+            split_size=(1, 2),
+            split_offset=(1, 0),
+            existing_plan=plan,
+        )
+
+        extracted = next(droplet for droplet in updated if droplet.id != 100)
+        self.assertEqual(extracted.origin_corner, (43, 52))
+
+    def test_exact_anchor_requires_explicit_opt_in(self):
+        reservoir_shape = {
+            (row, col) for row in range(4) for col in range(7)
+        }
+        reservoir = make_droplet(100, (24, 8), reservoir_shape, vital_space=0)
+        droplets = [reservoir]
+        plan = make_plan(droplets, active_ids=[100])
+
+        updated, extraction_plan = reservoir_extraction(
+            droplets,
+            MATRIX,
+            100,
+            "1to2",
+            steps=(0, 16),
+            split_size={(0, 0), (0, 1), (0, 2)},
+            split_anchor="exact",
+            split_offset=(0, 0),
+            existing_plan=plan,
+        )
+
+        extracted = next(droplet for droplet in updated if droplet.id != 100)
+        self.assertEqual(extracted.origin_corner, (24, 24))
+        self.assertEqual(
+            extraction_plan.droplet_trajectories[extracted.id][0],
+            (24, 8),
+        )
+
+    def test_tuple_product_fails_when_no_contiguous_edge_placement_exists(self):
+        reservoir = make_droplet(
+            100,
+            (40, 40),
+            {(0, 0), (0, 2), (2, 0), (2, 2)},
+            vital_space=0,
+        )
+        droplets = [reservoir]
+        plan = make_plan(droplets, active_ids=[100])
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"cannot place requested product shape",
+        ):
+            reservoir_extraction(
+                droplets,
+                MATRIX,
+                100,
+                "1to2",
+                steps=(0, 8),
+                split_size=(2, 2),
+                existing_plan=plan,
+            )
 
     def test_normalizes_and_relaxes_a_small_remaining_reservoir(self):
         reservoir = make_droplet(100, (50, 50), {(0, 0), (0, 1)}, vital_space=1)

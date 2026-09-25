@@ -4809,6 +4809,8 @@ class DropLogicMCPRuntime:
         linear_post_separation_steps: Optional[int] = 3,
         remove_duplicate_frames: bool = False,
         background: bool = False,
+        split_anchor: str = "edge_center",
+        split_offset: Optional[Iterable[int]] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
         """Plan extraction from a reservoir; does not execute hardware."""
@@ -4817,6 +4819,8 @@ class DropLogicMCPRuntime:
             "split_mode": split_mode,
             "steps": steps,
             "split_size": split_size,
+            "split_anchor": split_anchor,
+            "split_offset": [0, 0] if split_offset is None else split_offset,
             "new_droplet_id": new_droplet_id,
             "halo_size": int(halo_size),
             "separation_steps": int(separation_steps),
@@ -5427,13 +5431,29 @@ class DropLogicMCPRuntime:
             )
         elif method == "isometric_split":
             retry_arguments = dict(normalized_arguments)
+            diagnostic_reason = (
+                diagnostics.get("reason")
+                if isinstance(diagnostics, dict)
+                else None
+            )
             compatible = (
                 diagnostics.get("compatible_same_electrode_rectangles")
                 if isinstance(diagnostics, dict)
                 else None
             ) or []
-            retry_allowed = bool(compatible)
-            if retry_allowed:
+            if diagnostic_reason in {
+                "isometric_split_path_out_of_bounds",
+                "isometric_split_path_forbidden",
+            }:
+                retry_allowed = True
+                retry_instruction = (
+                    "Move the source farther from the reported matrix boundary/"
+                    "forbidden electrodes or reduce the split displacement, then "
+                    "retry plan_isometric_split. The failed call did not change "
+                    "droplet or plan state."
+                )
+            elif compatible:
+                retry_allowed = True
                 retry_arguments["force_isometric_shape"] = True
                 retry_instruction = (
                     "Retry plan_isometric_split with force_isometric_shape=true. "
@@ -5442,6 +5462,7 @@ class DropLogicMCPRuntime:
                     "the resulting plan and do not delete/recreate the product."
                 )
             else:
+                retry_allowed = False
                 retry_arguments = None
                 retry_instruction = (
                     "No same-electrode rectangle supports the requested recursive "
@@ -11316,6 +11337,13 @@ class DropLogicMCPRuntime:
                 normalized["split_size"] = self._size_or_shape(
                     normalized["split_size"], "split_size"
                 )
+            normalized["split_anchor"] = str(
+                normalized.get("split_anchor") or "edge_center"
+            ).strip().lower()
+            normalized["split_offset"] = self._pair(
+                normalized.get("split_offset") or (0, 0),
+                "split_offset",
+            )
             if (
                 str(normalized.get("split_mode") or "").lower() == "linear"
                 and normalized.get("linear_drop_shape") is None

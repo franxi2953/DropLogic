@@ -12,6 +12,7 @@ from .common import (
 from .merge import (
     _apply_forced_dimensions,
     _build_square_pruned_shape,
+    _merge_product_vital_space,
     _relax_shape_safe,
 )
 
@@ -740,12 +741,10 @@ def merge_product_vital_space(
     *,
     target_droplet: Optional[Any] = None,
 ) -> int:
-    if target_droplet is not None:
-        vital_space = getattr(target_droplet, "vital_space", None)
-        if vital_space is None:
-            return 1
-        return int(vital_space)
-    return 1
+    return _merge_product_vital_space(
+        merging,
+        target_droplet=target_droplet,
+    )
 
 
 def nearest_available_merge_target(

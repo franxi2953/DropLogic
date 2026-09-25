@@ -80,6 +80,8 @@ def reservoir_extraction(
     linear_direction: Optional[Tuple[int,int]] = None,
     linear_vital_space: Optional[int] = None,
     linear_post_separation_steps: Optional[int] = 3,
+    split_anchor: str = "edge_center",
+    split_offset: Tuple[int, int] = (0, 0),
 ) -> Tuple[List[Droplet], DropletPlan]:
     """
     Extract a droplet from a reservoir (core splitting function).
@@ -99,11 +101,17 @@ def reservoir_extraction(
                - steps=(-5, 0): Move 5 steps north (up)
                - steps=(0, 5): Move 5 steps east (right)
                - steps=(3, -2): Move 3 steps south (down) and 2 steps west (left)
-        split_size: Size of the central droplet to extract as (height, width) for 1to3,
-                   or shape as set of relative coordinates for 1to2.
+        split_size: Size of the central droplet to extract as (height, width) for 1to3.
                    For 1to3: (height, width) of central droplet to extract, centered in reservoir.
-                   For 1to2: Set of relative coordinates from reservoir corner.
-                   None = use default (1, 1) for 1to3 or {(0, 0)} for 1to2
+                   For 1to2: a rectangle or explicit topology is automatically centred
+                   on the extraction edge selected by steps.
+                   None = use default (1, 1), edge-centred for 1to2.
+        split_anchor: 1to2 placement mode. ``edge_center`` (default) centres the
+                      requested topology on the extraction edge; ``exact`` places
+                      its normalized top-left at ``split_offset`` relative to the
+                      reservoir origin.
+        split_offset: (row, col) adjustment from the default edge-centred placement,
+                      or the exact relative top-left when split_anchor="exact".
         new_droplet_id: ID for the new droplet (None = auto-generate next available ID)
         halo_size: Size of unactivated electrode halo around extracted droplet (1to2 only)
         separation_steps: Number of steps for moving droplets to separate from each other (1to3 only)
@@ -148,7 +156,8 @@ def reservoir_extraction(
     # Execute the appropriate splitting protocol (pass the copied plan)
     if split_mode == '1to2':
         updated_droplets, new_plan = _split_1to2(
-            droplets, matrix, reservoir_droplet, steps, split_size, new_droplet_id, halo_size, logger, existing_plan_copy
+            droplets, matrix, reservoir_droplet, steps, split_size, new_droplet_id,
+            halo_size, logger, existing_plan_copy, split_anchor, split_offset
         )
     elif split_mode == '1to3':
         updated_droplets, new_plan = _split_1to3(
@@ -282,6 +291,7 @@ def isometric_split(
     # Reject impossible recursive geometry before creating children or extending
     # the caller's plan.  With the explicit opt-in, first reshape the source to
     # the closest same-electrode rectangle compatible with all requested axes.
+    paths_preflighted = False
     try:
         _validate_isometric_split_geometry(source_droplet, steps, logger)
     except IsometricSplitGeometryError:
@@ -327,6 +337,18 @@ def isometric_split(
             for col in range(new_width)
         }
 
+        reshape_candidate = deepcopy(source_droplet)
+        reshape_candidate.origin_corner = new_origin
+        reshape_candidate.target_corner = new_origin
+        reshape_candidate.shape = new_shape
+        _validate_isometric_split_paths(
+            reshape_candidate,
+            steps,
+            matrix,
+            logger,
+        )
+        paths_preflighted = True
+
         reshape_frame = new_plan.frames[-1].copy()
         for row, col in get_droplet_positions(source_droplet, old_origin):
             if 0 <= row < reshape_frame.shape[0] and 0 <= col < reshape_frame.shape[1]:
@@ -366,6 +388,9 @@ def isometric_split(
             f"{len(new_shape)} electrodes"
         )
         _validate_isometric_split_geometry(source_droplet, steps, logger)
+
+    if not paths_preflighted:
+        _validate_isometric_split_paths(source_droplet, steps, matrix, logger)
 
     # Find the initial droplet to split
     initial_droplet = None
@@ -512,7 +537,9 @@ def _split_1to2(
     new_droplet_id: Optional[int],
     halo_size: int,
     logger,
-    existing_plan: Optional[DropletPlan] = None
+    existing_plan: Optional[DropletPlan] = None,
+    split_anchor: str = "edge_center",
+    split_offset: Tuple[int, int] = (0, 0),
 ) -> Tuple[List[Droplet], DropletPlan]:
     """
     Execute 1-to-2 splitting protocol for reservoir extraction.
@@ -528,10 +555,10 @@ def _split_1to2(
                First value affects row (vertical): negative = up/north, positive = down/south
                Second value affects column (horizontal): negative = left/west, positive = right/east
                Final position = reservoir_corner + steps. Must not overlap with reservoir.
-        split_size: Shape of the droplet to extract as relative coordinates from reservoir corner.
-                   Must be a subset of the reservoir's shape. Coordinates are relative to the
-                   reservoir's origin_corner. Can be a set of (row, col) tuples or None to extract the
-                   reservoir cell nearest its geometric centre.
+        split_size: A (height, width) rectangle or explicit topology. Both are
+                   normalized and edge-centred by default. None extracts one electrode.
+        split_anchor: ``edge_center`` (default) or explicit opt-in ``exact``.
+        split_offset: Relative adjustment from edge centre, or exact relative top-left.
         new_droplet_id: ID for the new droplet (None = auto-generate next available ID)
         halo_size: Size of unactivated electrode halo around extracted droplet
         logger: Logger instance for logging
@@ -582,17 +609,34 @@ def _split_1to2(
     # 1. Validate inputs
     if halo_size < 1:
         halo_size = 1
-    _validate_1to2_inputs(steps, split_size, reservoir_droplet.shape, logger)
+    _validate_1to2_inputs(
+        steps,
+        split_size,
+        reservoir_droplet.shape,
+        logger,
+        split_anchor=split_anchor,
+        split_offset=split_offset,
+    )
 
     # 2. Calculate split shapes (reservoir - split_size, new_droplet = split_size)
     if split_size is None:
-        new_droplet_shape = _centered_1to2_split_shape(reservoir_droplet.shape)
+        requested_shape = {(0, 0)}
     elif isinstance(split_size, set):
-        new_droplet_shape = split_size
+        requested_shape = set(split_size)
     else:
-        # split_size is a tuple (height, width) - convert to set of coordinates
         height, width = split_size
-        new_droplet_shape = {(i, j) for i in range(height) for j in range(width)}
+        requested_shape = {
+            (row, col)
+            for row in range(height)
+            for col in range(width)
+        }
+    new_droplet_shape = _place_1to2_split_shape(
+        reservoir_droplet.shape,
+        requested_shape,
+        steps,
+        split_anchor=split_anchor,
+        split_offset=split_offset,
+    )
     if not new_droplet_shape.issubset(reservoir_droplet.shape):
         raise ValueError("split_size must be a subset of the reservoir shape for 1to2 extraction")
     updated_reservoir_shape = reservoir_droplet.shape - new_droplet_shape
@@ -2152,7 +2196,15 @@ def _generate_extraction_frames(
 
     return actual_new_droplet_id
 
-def _validate_1to2_inputs(steps: Tuple[int, int], split_size: Optional[Union[Tuple[int, int], Set[Tuple[int, int]]]], reservoir_shape: Set[Tuple[int, int]], logger) -> None:
+def _validate_1to2_inputs(
+    steps: Tuple[int, int],
+    split_size: Optional[Union[Tuple[int, int], Set[Tuple[int, int]]]],
+    reservoir_shape: Set[Tuple[int, int]],
+    logger,
+    *,
+    split_anchor: str = "edge_center",
+    split_offset: Tuple[int, int] = (0, 0),
+) -> None:
     """Validate inputs for 1-to-2 splitting."""
     # Validate steps is a tuple of two integers
     if not isinstance(steps, tuple) or len(steps) != 2 or not all(isinstance(x, int) for x in steps):
@@ -2175,24 +2227,127 @@ def _validate_1to2_inputs(steps: Tuple[int, int], split_size: Optional[Union[Tup
         logger.error(f"Invalid split_size type '{type(split_size)}'. Must be tuple or set")
         raise ValueError(f"Invalid split_size type '{type(split_size)}'. Must be tuple or set")
 
+    if split_anchor not in {"edge_center", "exact"}:
+        raise ValueError(
+            f"Invalid split_anchor '{split_anchor}'. Must be 'edge_center' or 'exact'."
+        )
+    if (
+        not isinstance(split_offset, tuple)
+        or len(split_offset) != 2
+        or not all(isinstance(value, int) for value in split_offset)
+    ):
+        raise ValueError("split_offset must be a pair of integers (row, col)")
 
-def _centered_1to2_split_shape(reservoir_shape: Set[Tuple[int, int]]) -> Set[Tuple[int, int]]:
-    """Choose one occupied reservoir cell nearest the geometric centre for the default 1to2 product."""
+
+def _place_1to2_split_shape(
+    reservoir_shape: Set[Tuple[int, int]],
+    requested_shape: Set[Tuple[int, int]],
+    steps: Tuple[int, int],
+    *,
+    split_anchor: str = "edge_center",
+    split_offset: Tuple[int, int] = (0, 0),
+) -> Set[Tuple[int, int]]:
+    """Place a product topology at the extraction-edge centre or an exact offset."""
     if not reservoir_shape:
         raise ValueError("Cannot extract from an empty reservoir")
+    if not requested_shape:
+        raise ValueError("Cannot extract an empty 1to2 product shape")
+
+    min_requested_row = min(row for row, _ in requested_shape)
+    min_requested_col = min(col for _, col in requested_shape)
+    topology = {
+        (row - min_requested_row, col - min_requested_col)
+        for row, col in requested_shape
+    }
+    offset_row, offset_col = split_offset
+
+    if split_anchor == "exact":
+        exact_shape = {
+            (row + offset_row, col + offset_col)
+            for row, col in topology
+        }
+        if not exact_shape.issubset(reservoir_shape):
+            raise ValueError(
+                "1to2 exact placement is not contained in the reservoir: "
+                f"split_offset={list(split_offset)}, shape={sorted(topology)}. "
+                "Use split_anchor='edge_center' or choose a valid exact offset."
+            )
+        return exact_shape
+
     rows = [row for row, _ in reservoir_shape]
     cols = [col for _, col in reservoir_shape]
     center_row = (min(rows) + max(rows)) / 2
     center_col = (min(cols) + max(cols)) / 2
-    center = min(
-        reservoir_shape,
-        key=lambda point: (
-            (point[0] - center_row) ** 2 + (point[1] - center_col) ** 2,
-            point[0],
-            point[1],
-        ),
-    )
-    return {center}
+    topology_height = max(row for row, _ in topology) + 1
+    topology_width = max(col for _, col in topology) + 1
+    candidates = []
+    for origin_row in range(min(rows), max(rows) - topology_height + 2):
+        for origin_col in range(min(cols), max(cols) - topology_width + 2):
+            candidate = {
+                (origin_row + row, origin_col + col)
+                for row, col in topology
+            }
+            if candidate.issubset(reservoir_shape):
+                candidates.append(candidate)
+
+    if not candidates:
+        raise ValueError(
+            "1to2 extraction cannot place requested product shape "
+            f"{sorted(topology)} inside the reservoir. Use a smaller shape, a "
+            "different extraction direction, or reshape the reservoir safely first."
+        )
+
+    row_delta, col_delta = steps
+    horizontal = abs(col_delta) >= abs(row_delta) and col_delta != 0
+    vertical = not horizontal and row_delta != 0
+
+    def score(candidate: Set[Tuple[int, int]]) -> Tuple[float, float, int, int]:
+        candidate_rows = [row for row, _ in candidate]
+        candidate_cols = [col for _, col in candidate]
+        candidate_center_row = (min(candidate_rows) + max(candidate_rows)) / 2
+        candidate_center_col = (min(candidate_cols) + max(candidate_cols)) / 2
+        if horizontal:
+            edge_distance = (
+                max(cols) - max(candidate_cols)
+                if col_delta > 0
+                else min(candidate_cols) - min(cols)
+            )
+            centre_distance = abs(candidate_center_row - center_row)
+        elif vertical:
+            edge_distance = (
+                max(rows) - max(candidate_rows)
+                if row_delta > 0
+                else min(candidate_rows) - min(rows)
+            )
+            centre_distance = abs(candidate_center_col - center_col)
+        else:
+            edge_distance = 0
+            centre_distance = (
+                abs(candidate_center_row - center_row)
+                + abs(candidate_center_col - center_col)
+            )
+        return (
+            edge_distance,
+            centre_distance,
+            min(candidate_rows),
+            min(candidate_cols),
+        )
+
+    centered = min(candidates, key=score)
+    if split_offset == (0, 0):
+        return centered
+
+    shifted = {
+        (row + offset_row, col + offset_col)
+        for row, col in centered
+    }
+    if not shifted.issubset(reservoir_shape):
+        raise ValueError(
+            "1to2 centered placement plus split_offset leaves the reservoir: "
+            f"centered_shape={sorted(centered)}, split_offset={list(split_offset)}, "
+            f"shifted_shape={sorted(shifted)}. Reduce the offset or use [0, 0]."
+        )
+    return shifted
 
 
 def _validate_1to2_trajectory_clearance(
@@ -2819,6 +2974,125 @@ def _validate_isometric_split_geometry(
                 for sub_shape in sub_shapes
             )
         branch_shapes = next_shapes
+
+
+def _validate_isometric_split_paths(
+    source_droplet: Droplet,
+    steps: List[Tuple[int, int]],
+    matrix: np.ndarray,
+    logger,
+) -> None:
+    """Preflight every recursive child footprint along its generated trajectory."""
+    matrix_rows, matrix_cols = matrix.shape[:2]
+    branches = [
+        {
+            "origin": tuple(source_droplet.origin_corner),
+            "shape": set(source_droplet.shape),
+        }
+    ]
+
+    for step_index, (row_delta, col_delta) in enumerate(steps, start=1):
+        next_branches = []
+        for branch_index, branch in enumerate(branches, start=1):
+            parent_origin = branch["origin"]
+            sub_shapes = _split_shape_equally(
+                branch["shape"],
+                2,
+                col_delta,
+                row_delta,
+                logger,
+            )
+            raw_final_positions = [
+                _add_position_offset(parent_origin, (row_delta, col_delta)),
+                _add_position_offset(parent_origin, (-row_delta, -col_delta)),
+            ]
+            sub_shapes, raw_final_positions = _assign_shapes_to_directions(
+                sub_shapes,
+                raw_final_positions,
+                (row_delta, col_delta),
+                (-row_delta, -col_delta),
+                logger,
+            )
+
+            for child_index, (sub_shape, raw_final) in enumerate(
+                zip(sub_shapes, raw_final_positions),
+                start=1,
+            ):
+                min_row = min(row for row, _ in sub_shape)
+                min_col = min(col for _, col in sub_shape)
+                normalized_shape = {
+                    (row - min_row, col - min_col)
+                    for row, col in sub_shape
+                }
+                start_origin = (
+                    parent_origin[0] + min_row,
+                    parent_origin[1] + min_col,
+                )
+                final_origin = (
+                    raw_final[0] + min_row,
+                    raw_final[1] + min_col,
+                )
+                trajectory = _calculate_trajectory(start_origin, final_origin)
+
+                for trajectory_index, origin in enumerate(trajectory):
+                    footprint = {
+                        (origin[0] + row, origin[1] + col)
+                        for row, col in normalized_shape
+                    }
+                    outside = sorted(
+                        [row, col]
+                        for row, col in footprint
+                        if not (0 <= row < matrix_rows and 0 <= col < matrix_cols)
+                    )
+                    forbidden = sorted(
+                        [row, col]
+                        for row, col in footprint
+                        if 0 <= row < matrix_rows
+                        and 0 <= col < matrix_cols
+                        and matrix[row, col] < 0
+                    )
+                    if not outside and not forbidden:
+                        continue
+
+                    diagnostics = {
+                        "reason": "isometric_split_path_out_of_bounds"
+                        if outside
+                        else "isometric_split_path_forbidden",
+                        "droplet_id": source_droplet.id,
+                        "matrix_shape": [matrix_rows, matrix_cols],
+                        "steps": [list(step) for step in steps],
+                        "failed_recursive_step": step_index,
+                        "failed_branch": branch_index,
+                        "failed_child": child_index,
+                        "failed_trajectory_step": trajectory_index,
+                        "child_origin": list(origin),
+                        "child_shape": [
+                            list(item) for item in sorted(normalized_shape)
+                        ],
+                        "out_of_bounds_electrodes": outside,
+                        "forbidden_electrodes": forbidden,
+                    }
+                    cause = (
+                        f"outside matrix {matrix_rows}x{matrix_cols}: {outside}"
+                        if outside
+                        else f"on forbidden electrodes: {forbidden}"
+                    )
+                    message = (
+                        "Isometric split rejected before plan mutation: "
+                        f"droplet {source_droplet.id}, recursive step {step_index}, "
+                        f"branch {branch_index}, child {child_index}, trajectory step "
+                        f"{trajectory_index}, origin={list(origin)}, footprint={sorted(footprint)} "
+                        f"would place electrodes {cause}. Move the source farther from "
+                        "the matrix boundary/forbidden region or reduce the split displacement, "
+                        "then retry. No droplet or plan state was changed."
+                    )
+                    logger.error(message)
+                    raise IsometricSplitGeometryError(message, diagnostics)
+
+                next_branches.append(
+                    {"origin": final_origin, "shape": normalized_shape}
+                )
+        branches = next_branches
 
 def _validate_no_overlap(final_position: Tuple[int, int], new_droplet_shape: Set[Tuple[int, int]],
                         reservoir_corner: Tuple[int, int], updated_reservoir_shape: Set[Tuple[int, int]], logger) -> None:

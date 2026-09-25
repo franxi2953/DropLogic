@@ -2,13 +2,15 @@
 Droplet tools:
 - A requested fresh BoxMini start with deactivated electrodes should use `load_system(system="boxmini", reset_matrix=true)` or `restart_system(system="boxmini", reset_matrix=true)`, according to whether a system is already loaded. Do not follow a successful clean initialization with `clear_droplet_state` or `emergency_stop`.
 - Use `clear_droplet_state(reset_executor=true)` only to discard a known logical droplet/plan state while intentionally keeping the current loaded runtime. It does not deactivate physical electrodes. Use `emergency_stop` only for an explicit emergency or an MCP-directed fault response, not as a routine deactivation tool.
+- `create_droplet` and `add_droplets` register logical footprints; they do not create liquid. Use them to define a reservoir that will receive an injection, to register a visually/user-confirmed physical droplet, or as a narrowly controlled state-recovery operation from a saved checkpoint. During recovery, compare the checkpoint with current matrix/visual evidence, record the reconstruction and its uncertainty, and warn that the virtual twin may diverge from the cartridge. Do not use them to invent products, fill a requested count, or replace an extraction/split that failed.
+- Every ordinary product must be derived from an active source through an executed extraction, split, merge, or other physical transformation. Keep the source/product lineage in the plan and do not claim a product exists while its source operation is only planned. If the source or physical evidence is missing, pause and report the inconsistency; repair the real state or ask for an explicit operator-directed reconstruction.
 - Use `create_droplet(droplet_id=1, origin=[row, col], target=[row, col], width=1, height=1)` for one droplet.
 - Use `add_droplets(droplets=[...])` for batches. Each entry needs `id`/`droplet_id` and `origin`; include `target` unless explicitly optional.
 - Valid batch entry: `{"id": 1, "origin": [42, 1], "target": [30, 30], "width": 1, "height": 1}`.
 - After `add_droplets`, verify `created_count == requested_count` and `droplets.total_droplets` increased; otherwise stop and report the error.
 - Retarget with `update_droplet_targets(targets=[{"id": 1, "target": [30, 30]}])` or `update_droplet_targets(targets={"1": [30, 30]})`; do not delete/recreate just to retarget.
 - Choose all movement targets so final footprints and vital spaces do not overlap any active droplet's current or final footprint. If the final target for a droplet uses space currently occupied or protected by another active droplet, first move the blocker to an intermediate parking position, execute that segment, then retarget to the final layout.
-- Except for injection/loading regions and explicit waste/trash routing, when geometry, `vital_space`, and routing corridors allow, try to place outer droplets within about `5` electrodes of the chip sides while still avoiding the exact border electrodes.
+- Except for injection/loading regions and explicit waste/trash routing, keep droplets and their routes away from cartridge borders. When geometry, `vital_space`, and routing corridors allow, retain at least about `5` electrodes of inward margin and more for large droplets or operations that expand/move their footprint.
 - Passing target validation only proves the final footprint is legal; SIPP can still fail when a target is tight against an edge or leaves poor approach corridors. For larger footprints or larger `vital_space`, keep extra margin beyond the validated footprint/vital space, and use nearer/intermediate targets after one failed edge-side target attempt. If an edge-near layout is requested, reach those targets through staged/intermediate moves when needed.
 - Use `update_droplet_position` only after visual/user confirmation that the physical droplet is at that coordinate.
 - `update_droplet_targets` returns compact count/id summary by default. Set `include_summary=true` only when the full droplet summary is needed.
@@ -31,6 +33,7 @@ Reservoir and injection rules:
 - After confirmation, return to the previous Y position unless the protocol profile defines another operating/imaging position.
 - Before extraction/downstream operations, move injected reservoir `5-10` electrodes from the edge. Execute and verify this relocation before extracting.
 - Keep experiment-specific stage or imaging overrides in a protocol profile.
+- A dry/synthetic rehearsal is not a physical cartridge state. Only create synthetic droplets when the user explicitly asks for a simulation and label the run and all reports as synthetic; never present those entries as loaded liquid or use them to justify hardware execution.
 
 Reservoir sizing:
 - Decide reservoir size before `create_droplet`, activation, or any move. Do not start with a convenient small reservoir and defer this decision to the extraction planner.

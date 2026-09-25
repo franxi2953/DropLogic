@@ -30,6 +30,8 @@ Batch imaging:
 
 Vision tools:
 - `verify_droplets`: moves to expected positions, checks brightfield droplet presence, restores previous settings when possible.
+- Size limit: the droplet detector has only been validated for footprints up to about `3 x 3` electrodes and is hardest-tested at `2 x 2`. If either footprint dimension exceeds `3`, or the target is a reservoir, merged droplet, or irregular shape, do not use `verify_droplets` as a normal validation checkpoint and do not interpret a positive or negative detector result as authoritative. Use execution/status evidence without claiming vision confirmation. If and only if the operation is exceptionally delicate and the user explicitly requested human approval for delicate steps, save a clear frame, pause, and ask the user to approve or reject the physical result before continuing. Otherwise skip automated verification rather than interrupting the protocol.
 - `detect_condensates`: IVT RNA condensates only; uses FAM fluorescence plus brightfield cropping when `crop_droplet=true`.
 - Default models: droplets `droplogic/utils/drop_vision/models/droplets.pt`; condensates `droplogic/utils/drop_vision/models/condensates.pt`.
 - If feedback disagrees with the plan, do not trust the planner position. Use `update_droplet_position` only after visual/user confirmation; otherwise pause and ask or save frames.
+- If `verify_droplets` was accidentally called outside the supported size/shape limit, treat its result as inconclusive and do not update logical positions from it.
