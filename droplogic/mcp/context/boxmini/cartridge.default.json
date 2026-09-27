@@ -1,8 +1,8 @@
 {
-  "name": "left_injection_cartridge",
+  "name": "six_port_injection_cartridge",
   "system": "boxmini",
-  "version": 1,
-  "notes": "Left injection cartridge with four manual injection holes on the left side, spanning columns 0-4.",
+  "version": 2,
+  "notes": "Six manual injection holes: three at left columns 0-3 and three at right columns 122-127. Region endpoints are inclusive.",
   "matrix": {
     "rows": 128,
     "columns": 128
@@ -18,40 +18,60 @@
       "role": "manual_injection",
       "side": "left",
       "electrode_region": {
-        "columns": [0, 4],
-        "rows": [24, 27]
+        "columns": [0, 3],
+        "rows": [40, 45]
       },
-      "notes": "Left-side injection hole band 1."
+      "notes": "Upper left injection hole."
     },
     {
-      "id": "left_mid_upper",
+      "id": "left_middle",
       "role": "manual_injection",
       "side": "left",
       "electrode_region": {
-        "columns": [0, 4],
-        "rows": [49, 53]
+        "columns": [0, 3],
+        "rows": [80, 85]
       },
-      "notes": "Left-side injection hole band 2."
-    },
-    {
-      "id": "left_mid_lower",
-      "role": "manual_injection",
-      "side": "left",
-      "electrode_region": {
-        "columns": [0, 4],
-        "rows": [74, 76]
-      },
-      "notes": "Left-side injection hole band 3."
+      "notes": "Middle left injection hole."
     },
     {
       "id": "left_lower",
       "role": "manual_injection",
       "side": "left",
       "electrode_region": {
-        "columns": [0, 4],
-        "rows": [100, 104]
+        "columns": [0, 3],
+        "rows": [122, 127]
       },
-      "notes": "Left-side injection hole band 4."
+      "notes": "Lower left injection hole."
+    },
+    {
+      "id": "right_upper",
+      "role": "manual_injection",
+      "side": "right",
+      "electrode_region": {
+        "columns": [122, 127],
+        "rows": [1, 6]
+      },
+      "notes": "Upper right injection hole."
+    },
+    {
+      "id": "right_middle",
+      "role": "manual_injection",
+      "side": "right",
+      "electrode_region": {
+        "columns": [122, 127],
+        "rows": [40, 45]
+      },
+      "notes": "Middle right injection hole."
+    },
+    {
+      "id": "right_lower",
+      "role": "manual_injection",
+      "side": "right",
+      "electrode_region": {
+        "columns": [122, 127],
+        "rows": [80, 85]
+      },
+      "notes": "Lower right injection hole."
     }
   ],
   "usable_regions": [],
