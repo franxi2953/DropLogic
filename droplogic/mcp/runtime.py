@@ -281,6 +281,7 @@ class DropLogicMCPRuntime:
         self.allow_unsafe_tools = allow_unsafe_tools
         self.allow_large_state_tools = allow_large_state_tools
         self.capture_root = self._default_capture_root()
+        self._snapshots_dir_explicit = bool(snapshots_dir)
         if snapshots_dir:
             self.snapshots_dir = self._resolve_capture_directory(
                 snapshots_dir,
@@ -354,6 +355,19 @@ class DropLogicMCPRuntime:
     def _default_capture_root() -> str:
         from droplogic.output_paths import get_output_paths
         return str(get_output_paths()["captures"])
+
+    def configure_run_output(self, captures: str, logs: str) -> Dict[str, Any]:
+        """Switch generated files for the next MCP operation without touching hardware."""
+        if not os.path.isabs(captures) or not os.path.isabs(logs):
+            raise DropLogicMCPError("Run capture and log destinations must be absolute paths.")
+        from droplogic.output_paths import configure_output_paths
+        paths = configure_output_paths(captures=captures, logs=logs)
+        self.capture_root = str(paths["captures"])
+        os.makedirs(self.capture_root, exist_ok=True)
+        if not self._snapshots_dir_explicit:
+            self.snapshots_dir = os.path.join(self.capture_root, "visualizer_snapshots")
+            os.makedirs(self.snapshots_dir, exist_ok=True)
+        return {"ok": True, "captures": self.capture_root, "logs": str(paths["logs"])}
 
     @staticmethod
     def _dashboard_scene_interval() -> float:
@@ -1327,6 +1341,9 @@ class DropLogicMCPRuntime:
                 "last_exit_reason": entry.get("last_exit_reason"),
                 "last_display_error": entry.get("last_display_error"),
             }
+            if name == "streamer":
+                compact[name]["stream"] = entry.get("stream")
+                compact[name]["frame_metrics"] = entry.get("frame_metrics")
         return compact
 
     def health_check(self) -> Dict[str, Any]:

@@ -15,7 +15,7 @@
     "preset_ref": "imaging.microscope_brightfield"
   },
   "detect_condensates": {
-    "scope": "IVT RNA condensates only",
+    "scope": "This profile targets IVT RNA; the detector is for FAM-bright candidate biopolymer condensates, including RNA or DNA samples",
     "requires_fam_imaging": true,
     "fluorescence": {
       "preset_ref": "imaging.microscope_fam"

@@ -32,3 +32,11 @@ class ViewContinuityTests(TestCase):
         self.assertGreater(result["state"]["stage_observed_at"], 0)
         compact = r._compact_visualizer_status({"streamer": {"electrode_overlay": False}})
         self.assertIs(compact["streamer"]["electrode_overlay"], False)
+
+    def test_compact_visualizer_status_keeps_direct_stream_metadata(self):
+        r = runtime()
+        stream = {"available": True, "url": "http://127.0.0.1:8791/stream/streamer.mjpg"}
+        metrics = {"latest_frame_age_ms": 20}
+        compact = r._compact_visualizer_status({"streamer": {"stream": stream, "frame_metrics": metrics}})
+        self.assertEqual(compact["streamer"]["stream"], stream)
+        self.assertEqual(compact["streamer"]["frame_metrics"], metrics)

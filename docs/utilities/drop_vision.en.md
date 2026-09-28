@@ -46,6 +46,12 @@ result = detect_droplets(
 
 ## Condensate Detection
 
+The condensate YOLO model detects bright fluorescent objects against a dark
+background in microscope FAM images. It can be used to count candidate
+biopolymer condensates, such as those in RNA or DNA experiments; detections do
+not identify molecular composition. Optional Brightfield frames locate droplets
+for cropping only, while condensate inference uses the FAM image.
+
 ```python
 from droplogic.utils.drop_vision import CondensateDetector
 

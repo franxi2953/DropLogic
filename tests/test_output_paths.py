@@ -92,6 +92,21 @@ class OutputPathsTests(unittest.TestCase):
         self.assertTrue(visualizer.save_snapshot("matrix.png"))
         self.assertTrue((self.root / "data/captures/snapshots/matrix.png").is_file())
 
+    def test_mcp_can_switch_run_outputs_without_reloading_hardware(self):
+        from droplogic.mcp.runtime import DropLogicMCPRuntime
+        with patch.object(DropLogicMCPRuntime, "_build_front_panel_service", return_value=None):
+            runtime = DropLogicMCPRuntime()
+        sentinel = object()
+        runtime.system = sentinel
+        result = runtime.configure_run_output(str(self.root / "run-a/captures"), str(self.root / "run-a/logs"))
+        self.assertTrue(result["ok"])
+        self.assertIs(runtime.system, sentinel)
+        self.assertEqual(Path(runtime.capture_root), self.root / "run-a/captures")
+        self.assertEqual(Path(runtime.snapshots_dir), self.root / "run-a/captures/visualizer_snapshots")
+        runtime.configure_run_output(str(self.root / "run-b/captures"), str(self.root / "run-b/logs"))
+        self.assertEqual(Path(runtime._new_capture_directory("melting_curves")).parent,
+                         self.root / "run-b/captures/melting_curves")
+
 
 if __name__ == "__main__":
     unittest.main()

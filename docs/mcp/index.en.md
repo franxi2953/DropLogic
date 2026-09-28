@@ -249,7 +249,7 @@ Agents can poll `visualizer_frame` for current frames. Browser clients can call 
 | Tool | Purpose |
 | --- | --- |
 | `verify_droplets` | Check droplet presence at the last applied frame (default) or at explicit `expected_positions` without a plan; see [vision and correction](../planning/advanced_drop/vision_and_correction.en.md) |
-| `detect_condensates` | Run condensate detection from the current imaging setup |
+| `detect_condensates` | Count YOLO-detected candidate biopolymer condensates (for example RNA or DNA) in FAM microscope fluorescence: bright signal on a dark background; optional Brightfield droplet cropping |
 
 Debug mode can be used without live imaging:
 

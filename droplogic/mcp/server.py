@@ -249,6 +249,11 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
     mcp = _build_fastmcp("DropLogic", host=host, port=port)
 
     @mcp.tool()
+    def configure_run_output(captures: str, logs: str) -> Dict[str, Any]:
+        """Dashboard internal: route generated files to the current experiment."""
+        return _runtime_call(runtime.configure_run_output, captures, logs)
+
+    @mcp.tool()
     def load_system(
         system: str = "simulator",
         config_file: Optional[str] = None,
@@ -1126,10 +1131,18 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         brightfield_exposure: int = 3600,
         brightfield_light: int = 30,
     ) -> Dict[str, Any]:
-        """Detect condensates using AdvancedDrop vision support.
+        """Detect and count candidate biopolymer condensates with a YOLO model.
 
-        Relative save/debug image paths are saved under the managed DropLogic
-        capture directory.
+        The model analyzes microscope FAM fluorescence images, where labeled
+        condensates appear bright/white against a dark/black background. It is
+        intended for fluorescent biopolymer condensates such as RNA or DNA, not
+        for identifying their chemical composition. Results contain one entry
+        per detected object; count those entries per droplet or across the image.
+        With crop_droplet=True, a separate Brightfield image locates droplets
+        for cropping; condensate inference still uses the FAM image. Use current
+        imaging presets for exposure and light settings. debug=True generates
+        mock detections and is not a measurement. Relative save/debug paths are
+        saved under the managed DropLogic capture directory.
         """
         return _runtime_call(
             runtime.detect_condensates,

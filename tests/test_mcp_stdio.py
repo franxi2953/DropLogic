@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import errno
+import ast
 import inspect
+import json
 import threading
 import time
+import textwrap
+from pathlib import Path
 from unittest import mock
 
 from droplogic.mcp import server
@@ -35,6 +39,20 @@ def test_isometric_split_mcp_contract_exposes_forced_reshape() -> None:
     assert "force_isometric_shape: bool = False" in server_source
     assert "steps item is one non-zero axis-aligned [row_delta, col_delta]" in server_source
     assert "not a pair of opposing child vectors" in server_source
+
+
+def test_condensate_tool_and_guide_describe_fam_yolo_counting() -> None:
+    source = ast.parse(textwrap.dedent(inspect.getsource(server.build_server)))
+    tool = next(node for node in ast.walk(source)
+                if isinstance(node, ast.FunctionDef) and node.name == "detect_condensates")
+    description = ast.get_docstring(tool)
+    assert all(term in description for term in ("YOLO", "FAM", "Brightfield", "RNA", "DNA", "count", "mock"))
+
+    context_root = Path(server.__file__).parent / "context" / "boxmini"
+    guide = (context_root / "agent-guide" / "10-imaging-light-vision.md").read_text(encoding="utf-8")
+    assert all(term in guide for term in ("YOLO", "FAM", "Brightfield", "RNA", "DNA", "dark/black"))
+    profile = json.loads((context_root / "protocols" / "capillary_velocity_ivt.json").read_text(encoding="utf-8"))
+    assert profile["detect_condensates"]["requires_fam_imaging"] is True
 
 
 def test_runtime_calls_are_serialized_across_threads() -> None:
