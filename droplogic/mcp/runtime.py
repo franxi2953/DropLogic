@@ -322,6 +322,8 @@ class DropLogicMCPRuntime:
         self._dashboard_scene_write_lock = threading.RLock()
         self._dashboard_scene_writer_thread: Optional[threading.Thread] = None
         self._dashboard_scene_writer_stop_event = threading.Event()
+        self._dashboard_scene_last_publish_key: Optional[Tuple[Any, ...]] = None
+        self._dashboard_scene_last_published_at = 0.0
         self._dashboard_scene_interval_seconds = self._dashboard_scene_interval()
         self._dashboard_state_interval_seconds = self._dashboard_state_interval()
         self._dashboard_live_state_lock = threading.RLock()
@@ -8242,6 +8244,7 @@ class DropLogicMCPRuntime:
         }
         live_state = self._dashboard_live_state_snapshot()
         if isinstance(live_state, dict):
+            scene["dashboard_state_captured_at"] = live_state.get("captured_at")
             if "runtime" in live_state:
                 scene["runtime"] = live_state.get("runtime")
             if "state" in live_state:
@@ -8385,6 +8388,7 @@ class DropLogicMCPRuntime:
 
         events = list(getattr(plan, "events", []) or [])
         event_ids_by_frame = list(getattr(plan, "event_id_per_frame", []) or [])
+        event_span_index = self._execution_scene_event_span_index(event_ids_by_frame)
         active_by_frame = list(getattr(plan, "active_droplets_per_frame", []) or [])
         trajectories = getattr(plan, "droplet_trajectories", {}) or {}
         droplets = list(getattr(advanced_drop, "droplets", []) or [])
@@ -8424,6 +8428,7 @@ class DropLogicMCPRuntime:
                 event_id=event_id,
                 event_ids_by_frame=event_ids_by_frame,
                 frame_count=frame_count,
+                event_span_index=event_span_index,
             )
             if span is None:
                 continue
@@ -8954,6 +8959,14 @@ class DropLogicMCPRuntime:
             except ValueError:
                 frame_count = 0
         event_ids_by_frame = list(getattr(plan, "event_id_per_frame", []) or [])
+        event_span_index = self._execution_scene_event_span_index(event_ids_by_frame)
+        trajectory_rows = []
+        for raw_id, trajectory in trajectories.items():
+            try:
+                droplet_id = int(raw_id)
+            except Exception:
+                continue
+            trajectory_rows.append((droplet_id, list(trajectory or [])))
         actions: List[Dict[str, Any]] = []
 
         for index, event in enumerate(events):
@@ -8972,6 +8985,7 @@ class DropLogicMCPRuntime:
                 event_id=event_id,
                 event_ids_by_frame=event_ids_by_frame,
                 frame_count=frame_count,
+                event_span_index=event_span_index,
             )
             if span is None:
                 continue
@@ -8979,13 +8993,9 @@ class DropLogicMCPRuntime:
             mentioned_droplets = set(self._execution_scene_event_droplet_ids(data))
             paths = []
 
-            for raw_id, trajectory in trajectories.items():
-                try:
-                    droplet_id = int(raw_id)
-                except Exception:
-                    continue
+            for droplet_id, trajectory in trajectory_rows:
                 segment = self._execution_scene_trajectory_segment(
-                    list(trajectory or []),
+                    trajectory,
                     start,
                     end,
                 )
@@ -9117,6 +9127,7 @@ class DropLogicMCPRuntime:
         event_id: Any,
         event_ids_by_frame: List[Any],
         frame_count: int,
+        event_span_index: Optional[Dict[str, Tuple[int, int]]] = None,
     ) -> Optional[Tuple[int, int]]:
         frame_span = data.get("frame_span") if isinstance(data, dict) else None
         if isinstance(frame_span, (list, tuple)) and len(frame_span) >= 2:
@@ -9128,15 +9139,29 @@ class DropLogicMCPRuntime:
                 pass
 
         if event_id is not None and event_ids_by_frame:
-            matches = [
-                index
-                for index, item in enumerate(event_ids_by_frame)
-                if item == event_id or str(item) == str(event_id)
-            ]
-            if matches:
-                return self._clamp_execution_scene_span(min(matches), max(matches), frame_count)
+            if event_span_index is not None:
+                span = event_span_index.get(str(event_id))
+                if span is not None:
+                    return self._clamp_execution_scene_span(*span, frame_count)
+            else:
+                matches = [
+                    index
+                    for index, item in enumerate(event_ids_by_frame)
+                    if item == event_id or str(item) == str(event_id)
+                ]
+                if matches:
+                    return self._clamp_execution_scene_span(min(matches), max(matches), frame_count)
 
         return self._clamp_execution_scene_span(event_frame, event_frame, frame_count)
+
+    @staticmethod
+    def _execution_scene_event_span_index(event_ids_by_frame: List[Any]) -> Dict[str, Tuple[int, int]]:
+        spans: Dict[str, Tuple[int, int]] = {}
+        for index, event_id in enumerate(event_ids_by_frame):
+            key = str(event_id)
+            first = spans[key][0] if key in spans else index
+            spans[key] = (first, index)
+        return spans
 
     def _clamp_execution_scene_span(
         self,
@@ -9307,6 +9332,29 @@ class DropLogicMCPRuntime:
                 return self.to_jsonable(event)
         return None
 
+    @staticmethod
+    def _dashboard_scene_publish_key(scene: Any, output_path: str) -> Optional[Tuple[Any, ...]]:
+        if not isinstance(scene, dict) or not scene.get("available") or not scene.get("revision"):
+            return None
+        frame = scene.get("frame") if isinstance(scene.get("frame"), dict) else {}
+        executor = scene.get("executor") if isinstance(scene.get("executor"), dict) else {}
+        timeline = scene.get("timeline") if isinstance(scene.get("timeline"), dict) else {}
+        control = timeline.get("control") if isinstance(timeline.get("control"), dict) else {}
+        return (
+            output_path,
+            scene.get("session_id"),
+            scene.get("revision"),
+            scene.get("dashboard_state_captured_at"),
+            frame.get("source"),
+            frame.get("index"),
+            executor.get("current_frame"),
+            executor.get("frames_executed"),
+            executor.get("is_executing"),
+            control.get("paused"),
+            control.get("paused_at"),
+            len(control.get("intervals") or []),
+        )
+
     def write_dashboard_scene_snapshot(self) -> None:
         """Publish the latest dashboard scene file as live UI transport."""
         path = (self.dashboard_scene_path or "").strip()
@@ -9323,6 +9371,14 @@ class DropLogicMCPRuntime:
                     "reason": "scene_snapshot_error",
                     "updated_at": time.time(),
                 }
+            publish_key = self._dashboard_scene_publish_key(scene, output_path)
+            if (
+                publish_key is not None
+                and publish_key == self._dashboard_scene_last_publish_key
+                and time.monotonic() - self._dashboard_scene_last_published_at < 2.0
+                and os.path.isfile(output_path)
+            ):
+                return
             try:
                 output_dir = os.path.dirname(output_path)
                 if output_dir:
@@ -9342,6 +9398,8 @@ class DropLogicMCPRuntime:
                     )
                     handle.flush()
                 os.replace(temp_path, output_path)
+                self._dashboard_scene_last_publish_key = publish_key
+                self._dashboard_scene_last_published_at = time.monotonic()
             except Exception:
                 if temp_path:
                     try:
