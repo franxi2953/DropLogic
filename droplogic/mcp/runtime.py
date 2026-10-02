@@ -4711,7 +4711,28 @@ class DropLogicMCPRuntime:
             summary["droplet_ids"] = [entry["id"] for entry in selected]
             summary["active_droplet_ids"] = [entry["id"] for entry in selected if entry.get("active")]
         else:
-            summary["droplets"] = selected
+            detailed = []
+            get_info = getattr(advanced_drop.droplets, "get_droplet_info", None)
+            for entry in selected:
+                record = dict(entry)
+                if callable(get_info):
+                    info = get_info(entry.get("id"))
+                    if isinstance(info, dict):
+                        if "shape" in info:
+                            shape = self.to_jsonable(info["shape"])
+                            if isinstance(shape, list):
+                                try:
+                                    shape = sorted(shape, key=lambda cell: tuple(cell))
+                                except (TypeError, ValueError):
+                                    pass
+                            record["shape"] = shape
+                        if "current_position" in info:
+                            record["top_left_corner"] = self.to_jsonable(info["current_position"])
+                # Keep the existing name while making the geometry contract explicit.
+                if record.get("current_position") is not None:
+                    record.setdefault("top_left_corner", record["current_position"])
+                detailed.append(record)
+            summary["droplets"] = detailed
         summary["returned_count"] = len(selected)
         if requested_ids is not None:
             summary["missing_droplet_ids"] = sorted(
@@ -4719,7 +4740,8 @@ class DropLogicMCPRuntime:
             )
         summary["agent_hint"] = (
             "To inspect particular droplets in detail, call "
-            "droplets_summary(droplet_ids=[...])."
+            "droplets_summary(droplet_ids=[...]); detailed records include "
+            "top_left_corner and relative shape."
         )
         return summary
 

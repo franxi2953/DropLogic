@@ -924,7 +924,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         active_only: bool = False,
         detail: str = "auto",
     ) -> Dict[str, Any]:
-        """Read droplet registry. The default returns compact IDs and counts; droplet_ids selects full records. Use detail='full' for all records or detail='ids' for exact low-token IDs, and active_only to filter. AdvancedDrop droplets are not in read_state/state_summary paths."""
+        """Read droplet registry. The default returns compact IDs and counts; droplet_ids selects full records including top_left_corner and relative shape. Use detail='full' for all records or detail='ids' for exact low-token IDs, and active_only to filter. AdvancedDrop droplets are not in read_state/state_summary paths."""
         return _runtime_call(
             runtime.droplets_summary,
             droplet_ids=droplet_ids,

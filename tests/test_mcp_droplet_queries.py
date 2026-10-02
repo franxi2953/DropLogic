@@ -10,7 +10,13 @@ class MCPDropletQueryTests(unittest.TestCase):
     def setUp(self):
         self.runtime = object.__new__(DropLogicMCPRuntime)
         self.runtime._lock = threading.RLock()
-        self.runtime.to_jsonable = lambda value: value
+        def jsonable(value):
+            if isinstance(value, dict):
+                return {key: jsonable(item) for key, item in value.items()}
+            if isinstance(value, (list, tuple, set)):
+                return [jsonable(item) for item in value]
+            return value
+        self.runtime.to_jsonable = jsonable
         self.summary = {
             "total_droplets": 3,
             "active_droplet_ids": [2, 3],
@@ -33,6 +39,20 @@ class MCPDropletQueryTests(unittest.TestCase):
         self.assertNotIn("droplets", result)
         self.assertEqual(list(result)[-1], "agent_hint")
         self.assertIn("droplets_summary(droplet_ids=[...])", result["agent_hint"])
+
+    def test_selected_records_include_planning_geometry(self):
+        self.runtime.require_advanced_drop = lambda: SimpleNamespace(
+            droplets=SimpleNamespace(
+                get_droplets_summary=lambda: self.summary,
+                get_droplet_info=lambda droplet_id: {
+                    "current_position": (4, 7),
+                    "shape": {(0, 0), (0, 1), (1, 0)},
+                },
+            )
+        )
+        result = self.runtime.droplets_summary(droplet_ids=[2])
+        self.assertEqual(result["droplets"][0]["top_left_corner"], [4, 7])
+        self.assertEqual(result["droplets"][0]["shape"], [[0, 0], [0, 1], [1, 0]])
 
     def test_explicit_full_summary_includes_records(self):
         result = self.runtime.droplets_summary(detail="full")
