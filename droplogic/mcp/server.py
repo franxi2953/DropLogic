@@ -837,7 +837,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         name: Optional[str] = None,
         description: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Create one logical droplet. Use origin=[row,col]; target defaults to origin."""
+        """Create one logical droplet. Use origin=[row,col]; target defaults to origin. Optionally set a short name and one-sentence description for later operators/agents."""
         return _runtime_call(
             runtime.create_droplet,
             droplet_id=droplet_id,
@@ -870,7 +870,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         droplet_id: int,
         persist_electrodes: bool = False,
     ) -> Dict[str, Any]:
-        """Inactivate a droplet by id, retaining its metadata; clears its electrodes by default."""
+        """Inactivate a droplet by id, retaining its name, description, parent_ids, and history; clears its electrodes by default."""
         return _runtime_call(
             runtime.delete_droplet,
             droplet_id,
@@ -883,7 +883,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         name: Optional[str] = None,
         description: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Set optional display text on an active or historical droplet. Empty strings clear fields."""
+        """Set or clear the short name and one-sentence description on an active or historical droplet. Use it to leave context for operators and later agents."""
         return _runtime_call(
             runtime.set_droplet_metadata,
             droplet_id=droplet_id,
@@ -920,7 +920,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
 
     @mcp.tool()
     def droplets_summary() -> Dict[str, Any]:
-        """Return all droplets and their current targets."""
+        """Return active and historical droplets, including name, description, parent_ids, and active status."""
         return _runtime_call(runtime.droplets_summary)
 
     @mcp.tool()

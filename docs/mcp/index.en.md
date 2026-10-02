@@ -113,13 +113,18 @@ Use these to define and edit the logical droplet set:
 | `clear_droplet_state` | Clear logical droplets and plan frames, optionally resetting the executor cursor |
 | `create_droplet` | Create one droplet |
 | `add_droplets` | Create many droplets |
-| `delete_droplet` | Remove a droplet from the logical droplet list |
+| `delete_droplet` | Inactivate a droplet while retaining its metadata and lineage |
+| `set_droplet_metadata` | Set or clear a droplet's short name and description |
 | `update_droplet_target` | Change a droplet target before planning |
 | `update_droplet_targets` | Change many targets before planning |
 | `update_droplet_position` | Correct the logical current position |
-| `droplets_summary` | Inspect all droplets |
+| `droplets_summary` | Inspect active and historical droplets, metadata, and parent lineage |
 
 `update_droplet_target` and `update_droplet_targets` validate the proposed final active-droplet layout before mutating targets. If the result contains `target_validation.ok=false`, the targets were not changed; inspect `blocking_issues`, `warnings`, and `suggested_targets` before calling `plan_move`. Use `clear_droplet_state(reset_executor=true)` when starting a clean logical protocol in an already-loaded runtime; it resets AdvancedDrop state, not physical electrodes, so call `emergency_stop(deactivate_electrodes=true)` first when hardware must be turned off.
+
+#### Droplet context and lineage
+
+Each droplet record can store a short, normally one-word `name` and a representative one-sentence `description`. These fields are persistent operator/agent context: read them with `droplets_summary()` or `execution_scene()` and write them with `create_droplet`, `add_droplets`, or `set_droplet_metadata`. Derived droplets carry `parent_ids` automatically so later agents can follow their provenance. Names and descriptions are deliberately not inherited by children. `delete_droplet` inactivates the record rather than erasing it, preserving its metadata and lineage for history and audit.
 
 ### Planning Primitive Tools
 
