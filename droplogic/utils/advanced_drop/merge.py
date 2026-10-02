@@ -429,7 +429,7 @@ def merge(
     frame_count += 1
 
     # Active droplets: replace merging ids with future merged_id (compute id but don't create yet)
-    existing_ids_now = {d.id for d in droplets}
+    existing_ids_now = {d.id for d in droplets} | {int(did) for did in trajs}
     merged_id_future = (target_droplet.id if update_existing and target_droplet is not None
                         else (max(existing_ids_now) + 1 if existing_ids_now else 1))
 

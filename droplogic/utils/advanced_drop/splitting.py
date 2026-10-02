@@ -1595,7 +1595,7 @@ def _split_linear(
     # Create a grid of extracted droplets. space_per_row/space_per_col are
     # clear side-to-side gaps, so the placement pitch is droplet size + gap.
     created_droplets = 0
-    droplet_id_counter = max((d.id for d in droplets), default=0) + 1
+    droplet_id_counter = new_droplet_id if new_droplet_id is not None else max((d.id for d in droplets), default=0) + 1
     current_origin = list(initial_droplet_origin)
     column_row_counter = 0  # to track when to apply offset
     created_linear_droplets: List[Droplet] = []

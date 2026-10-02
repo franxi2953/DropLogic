@@ -34,6 +34,11 @@ from droplogic.utils.advanced_drop.validation import (
     validate_droplet_target_layout,
     validate_merge_target_layout,
 )
+from droplogic.utils.advanced_drop.common import (
+    DROPLET_DESCRIPTION_MAX_LENGTH,
+    DROPLET_NAME_MAX_LENGTH,
+    normalize_droplet_text,
+)
 from droplogic.utils.drop_vision.imaging_capture import (
     capture_channel_frame,
     snapshot_capture_settings,
@@ -4073,6 +4078,8 @@ class DropLogicMCPRuntime:
         shape: Optional[Iterable[Iterable[int]]] = None,
         priority: int = 0,
         vital_space: int = 1,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
     ) -> Dict[str, Any]:
         advanced_drop = self.require_advanced_drop()
         origin_tuple = self._pair(origin, "origin")
@@ -4080,6 +4087,11 @@ class DropLogicMCPRuntime:
         shape_value = self._shape(shape) if shape is not None else None
 
         with self._lock:
+            metadata = {}
+            if name is not None:
+                metadata["name"] = name
+            if description is not None:
+                metadata["description"] = description
             droplet = advanced_drop.droplets.create_droplet(
                 droplet_id=droplet_id,
                 origin=origin_tuple,
@@ -4089,6 +4101,7 @@ class DropLogicMCPRuntime:
                 shape=shape_value,
                 priority=priority,
                 vital_space=vital_space,
+                **metadata,
             )
             return {
                 "droplet": self.to_jsonable(droplet),
@@ -4182,6 +4195,14 @@ class DropLogicMCPRuntime:
                 )
                 if payload.get("shape") is not None:
                     payload["shape"] = self._shape(payload["shape"])
+                if "name" in payload:
+                    payload["name"] = normalize_droplet_text(
+                        payload["name"], "name", DROPLET_NAME_MAX_LENGTH,
+                    )
+                if "description" in payload:
+                    payload["description"] = normalize_droplet_text(
+                        payload["description"], "description", DROPLET_DESCRIPTION_MAX_LENGTH,
+                    )
                 normalized.append(payload)
                 seen_ids.add(droplet_id)
             except Exception as exc:
@@ -4242,6 +4263,8 @@ class DropLogicMCPRuntime:
                 persist_electrodes=bool(persist_electrodes),
             )
             return {
+                "ok": bool(deleted),
+                "inactivated": bool(deleted),
                 "deleted": bool(deleted),
                 "persist_electrodes": bool(persist_electrodes),
                 "droplets": self.to_jsonable(
@@ -4249,6 +4272,17 @@ class DropLogicMCPRuntime:
                 ),
                 "plan": self.plan_summary(advanced_drop.plan),
             }
+
+    def set_droplet_metadata(
+        self, droplet_id: int, name: Optional[str] = None,
+        description: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        advanced_drop = self.require_advanced_drop()
+        with self._lock:
+            droplet = advanced_drop.droplets.set_droplet_metadata(
+                droplet_id, name=name, description=description,
+            )
+            return {"ok": True, "droplet": self.to_jsonable(droplet)}
 
     def clear_droplet_state(
         self,
@@ -8143,6 +8177,13 @@ class DropLogicMCPRuntime:
                 else None
             ),
         )
+        catalog = self._droplet_catalog(advanced_drop)
+        metadata_by_id = {item["id"]: item for item in catalog}
+        for droplet in droplets:
+            droplet.update({
+                key: metadata_by_id.get(droplet["id"], {}).get(key, default)
+                for key, default in (("name", ""), ("description", ""), ("parent_ids", []))
+            })
         action_paths = (
             self._execution_scene_action_paths(plan, max_path_points=max_path_points)
             if include_paths and include_action_paths
@@ -8170,6 +8211,7 @@ class DropLogicMCPRuntime:
             json.dumps(action_revision_payload, sort_keys=True, ensure_ascii=True, default=str).encode("utf-8")
         ).hexdigest()[:16] if include_action_paths else None
         revision_payload = {
+            "droplet_catalog": catalog,
             "system": self.system_name,
             "matrix_hash": (
                 (matrix_summary or {}).get("matrix_values_sha256")
@@ -8249,7 +8291,24 @@ class DropLogicMCPRuntime:
             "plan": plan_payload,
             "timeline_control": timeline_control,
             "droplets": droplets,
+            "droplet_catalog": catalog,
         }
+
+    @staticmethod
+    def _droplet_catalog(advanced_drop: Any) -> List[Dict[str, Any]]:
+        droplets = getattr(advanced_drop, "droplets", None)
+        if droplets is None:
+            return []
+        plan = getattr(advanced_drop, "plan", None)
+        active_frames = getattr(plan, "active_droplets_per_frame", None) or []
+        active_ids = {int(value) for value in active_frames[-1] or []} if active_frames else None
+        return sorted(({
+            "id": int(droplet.id),
+            "name": getattr(droplet, "name", ""),
+            "description": getattr(droplet, "description", ""),
+            "parent_ids": list(getattr(droplet, "parent_ids", [])),
+            "active": droplet.id in active_ids if active_ids is not None else getattr(droplet, "active", True),
+        } for droplet in droplets), key=lambda item: item["id"])
 
     def _execution_scene_coordinate_mapping(self, system: Any) -> Optional[Dict[str, Any]]:
         """Return the electrode-to-stage affine calibration used by the dashboard."""
@@ -8616,6 +8675,10 @@ class DropLogicMCPRuntime:
                         self.to_jsonable(getattr(droplet, "origin_corner", None)),
                         self.to_jsonable(getattr(droplet, "target_corner", None)),
                         shape,
+                        getattr(droplet, "name", ""),
+                        getattr(droplet, "description", ""),
+                        tuple(getattr(droplet, "parent_ids", [])),
+                        getattr(droplet, "active", True),
                     )
                 )
             except Exception:
@@ -8726,6 +8789,9 @@ class DropLogicMCPRuntime:
                     "origin": self.to_jsonable(fallback_position or position),
                     "target": self.to_jsonable(target),
                     "active": True,
+                    "name": getattr(droplet, "name", "") if droplet is not None else "",
+                    "description": getattr(droplet, "description", "") if droplet is not None else "",
+                    "parent_ids": list(getattr(droplet, "parent_ids", [])) if droplet is not None else [],
                     "shape": self.to_jsonable(shape),
                     "shape_size": len(shape),
                     "cells": self.to_jsonable(cells),

@@ -25,6 +25,35 @@ class MCPDashboardSceneRefreshTests(unittest.TestCase):
         points[1] = [1, 0]
         self.assertNotEqual(first, key())
 
+    def test_catalog_keeps_inactive_droplet_metadata(self):
+        runtime = object.__new__(DropLogicMCPRuntime)
+        active = SimpleNamespace(id=2, name="Product", description="", parent_ids=[1], active=True)
+        historical = SimpleNamespace(id=1, name="Input", description="DNA in TE", parent_ids=[], active=False)
+        advanced = SimpleNamespace(
+            droplets=[historical, active],
+            plan=SimpleNamespace(active_droplets_per_frame=[[2]]),
+        )
+        self.assertEqual(runtime._droplet_catalog(advanced), [
+            {"id": 1, "name": "Input", "description": "DNA in TE", "parent_ids": [], "active": False},
+            {"id": 2, "name": "Product", "description": "", "parent_ids": [1], "active": True},
+        ])
+
+    def test_timeline_cache_key_tracks_droplet_metadata(self):
+        runtime = object.__new__(DropLogicMCPRuntime)
+        runtime.to_jsonable = lambda value: value
+        droplet = SimpleNamespace(id=1, origin_corner=(0, 0), target_corner=(0, 0),
+                                  shape={(0, 0)}, name="Before", description="", parent_ids=[], active=True)
+        plan = object()
+
+        def key():
+            return runtime._dashboard_scene_timeline_cache_key(
+                plan, [], [], [], [], [droplet], {}, {}
+            )
+
+        first = key()
+        droplet.name = "After"
+        self.assertNotEqual(first, key())
+
     def test_cached_timeline_skips_event_span_index(self):
         runtime = object.__new__(DropLogicMCPRuntime)
         plan = SimpleNamespace(frames=[object()], events=[], event_id_per_frame=[],

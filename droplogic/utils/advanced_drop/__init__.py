@@ -773,7 +773,8 @@ class AdvancedDrop:
         planning_matrix = self.plan.frames[-1].copy() if self.plan and self.plan.frames else self.matrix.copy()
 
         # Determine which droplets will be planned (those not at their target)
-        droplets_to_plan_ids = {d.id for d in self.droplets if d.origin_corner != d.target_corner}
+        active_droplets = self.droplets.active_droplets()
+        droplets_to_plan_ids = {d.id for d in active_droplets if d.origin_corner != d.target_corner}
         
         # Save original corners to revert if needed
         original_corners = {d.id: d.origin_corner for d in self.droplets if d.id in droplets_to_plan_ids}
@@ -792,7 +793,7 @@ class AdvancedDrop:
 
         # Get new plan from core planning function
         kwargs.setdefault("add_events", True)
-        new_plan = move(self.droplets, planning_matrix, mode=mode, existing_plan=self.plan, **kwargs)
+        new_plan = move(active_droplets, planning_matrix, mode=mode, existing_plan=self.plan, **kwargs)
 
         if not merge_on_failure and not new_plan.planning_success:
             self.system.logger.warning("Plan failed and merge_on_failure is False. Reverting origin corners.")
@@ -1189,6 +1190,16 @@ class AdvancedDrop:
         """
         # Capture original IDs before updating
         original_ids = {d.id for d in self.droplets}
+        if new_droplet_id is None:
+            new_droplet_id = max(original_ids, default=0) + 1
+        if new_droplet_id in original_ids:
+            raise ValueError(f"Droplet ID {new_droplet_id} already exists in history")
+        if split_mode == "linear" and original_ids.intersection(
+            range(new_droplet_id, new_droplet_id + (
+                linear_drops_number or getattr(linear_cfg, "drops_number", 1)
+            ))
+        ):
+            raise ValueError("Linear extraction would reuse a historical droplet ID")
         event_id = kwargs.pop("event_id", None)
 
         # Execute the extraction - get new plan
@@ -1197,7 +1208,7 @@ class AdvancedDrop:
             3 if linear_post_separation_steps is None else int(linear_post_separation_steps)
         )
         updated_droplets, new_plan = reservoir_extraction(
-            self.droplets, self.matrix, reservoir_droplet_id, split_mode, steps,
+            self.droplets.active_droplets(), self.matrix, reservoir_droplet_id, split_mode, steps,
             split_size, new_droplet_id, halo_size, separation_steps, self.system.logger, self.plan,
             linear_drops_number=linear_drops_number,
             linear_offset=linear_offset,
@@ -1270,8 +1281,7 @@ class AdvancedDrop:
         
 
         # Update internal state - preserve DropletList type
-        self.droplets.clear()
-        self.droplets.extend(updated_droplets)
+        self.droplets.replace_after_operation(updated_droplets, parent_ids=[reservoir_droplet_id])
 
        
         self.system.logger.info(f"Extraction completed: created droplets {new_ids}")
@@ -1317,6 +1327,10 @@ class AdvancedDrop:
 
         # Capture original IDs before updating
         original_ids = {d.id for d in self.droplets}
+        if new_droplet_id is None:
+            new_droplet_id = max(original_ids, default=0) + 1
+        if new_droplet_id in original_ids:
+            raise ValueError(f"Droplet ID {new_droplet_id} already exists in history")
         active_droplet_ids = None
         if self.plan and self.plan.active_droplets_per_frame:
             active_droplet_ids = {
@@ -1326,7 +1340,7 @@ class AdvancedDrop:
 
         # Execute the isometric split - get new plan
         updated_droplets, new_plan = isometric_split(
-            self.droplets,
+            self.droplets.active_droplets(),
             self.matrix,
             droplet_id,
             steps,
@@ -1344,8 +1358,7 @@ class AdvancedDrop:
             self.plan = new_plan
 
         # Update internal state - preserve DropletList type
-        self.droplets.clear()
-        self.droplets.extend(updated_droplets)
+        self.droplets.replace_after_operation(updated_droplets, parent_ids=[droplet_id])
 
         # Return IDs of newly created subdroplets
         new_ids = [d.id for d in updated_droplets if d.id not in original_ids]
@@ -1390,7 +1403,7 @@ class AdvancedDrop:
 
 
         updated_droplets, new_plan = mix(
-            self.droplets, current_matrix, droplet_id, mode, split_area, mixing_area_size, cycles,
+            self.droplets.active_droplets(), current_matrix, droplet_id, mode, split_area, mixing_area_size, cycles,
             self.system.logger, self.plan, clean_base_matrix
         )
 
@@ -1401,8 +1414,8 @@ class AdvancedDrop:
             self.plan = new_plan
 
         # Update internal state - preserve DropletList type
-        self.droplets.clear()
-        self.droplets.extend(updated_droplets)
+        self.droplets.replace_after_operation(updated_droplets, parent_ids=[droplet_id])
+        self.droplets.record_transient_products(new_plan, parent_ids=[droplet_id])
 
         # Return IDs of newly created droplets
         new_ids = [d.id for d in updated_droplets if d.id not in original_ids]
@@ -1536,7 +1549,7 @@ class AdvancedDrop:
         # Execute merge (passes existing plan so routing starts from current end-state)
         try:
             updated_droplets, new_plan = merge(
-                self.droplets,
+                self.droplets.active_droplets(),
                 planning_matrix,
                 droplet_ids,
                 target,
@@ -1597,8 +1610,13 @@ class AdvancedDrop:
             self.plan = new_plan
 
         # Replace internal droplet list with the updated one (preserve type).
-        self.droplets.clear()
-        self.droplets.extend(updated_droplets)
+        self.droplets.replace_after_operation(updated_droplets, parent_ids=droplet_ids + ([target] if isinstance(target, int) else []))
+        if isinstance(target, int) and merged_droplet is not None:
+            merged_droplet.name = ""
+            merged_droplet.description = ""
+            merged_droplet.parent_ids = list(dict.fromkeys(
+                list(getattr(merged_droplet, "parent_ids", [])) + droplet_ids
+            ))
 
         self.system.logger.debug(f"Merge completed: merged droplets {droplet_ids} into droplet {merged_id}")
         return merged_id

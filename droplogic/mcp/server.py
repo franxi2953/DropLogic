@@ -834,6 +834,8 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         shape: Optional[List[List[int]]] = None,
         priority: int = 0,
         vital_space: int = 1,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Create one logical droplet. Use origin=[row,col]; target defaults to origin."""
         return _runtime_call(
@@ -846,6 +848,8 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             shape=shape,
             priority=priority,
             vital_space=vital_space,
+            name=name,
+            description=description,
         )
 
     @mcp.tool()
@@ -866,11 +870,25 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         droplet_id: int,
         persist_electrodes: bool = False,
     ) -> Dict[str, Any]:
-        """Delete a droplet by id; by default clears its electrodes in the next plan frame."""
+        """Inactivate a droplet by id, retaining its metadata; clears its electrodes by default."""
         return _runtime_call(
             runtime.delete_droplet,
             droplet_id,
             persist_electrodes=persist_electrodes,
+        )
+
+    @mcp.tool()
+    def set_droplet_metadata(
+        droplet_id: int,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Set optional display text on an active or historical droplet. Empty strings clear fields."""
+        return _runtime_call(
+            runtime.set_droplet_metadata,
+            droplet_id=droplet_id,
+            name=name,
+            description=description,
         )
 
     @mcp.tool()
