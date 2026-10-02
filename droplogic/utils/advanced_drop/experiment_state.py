@@ -124,6 +124,10 @@ def snapshot_experiment(runtime, *, encode=True):
     voltage = getattr(matrix_driver, "initialized_voltages", None)
     if voltage is None:
         voltage = runtime.system.state["electrode_matrix"].get("voltage")
+    melting = copy.deepcopy(getattr(runtime, "_melting_curve_status", None))
+    resume_spec = copy.deepcopy(getattr(runtime, "_melting_curve_resume_spec", None))
+    if isinstance(melting, dict) and resume_spec is not None:
+        melting["resume_spec"] = resume_spec
     payload = copy.deepcopy({
         "format": "droplogic-runtime", "version": 1, "created_at": time.time(),
         "system_name": runtime.system_name,
@@ -146,7 +150,7 @@ def snapshot_experiment(runtime, *, encode=True):
             "last_applied_frame_active_droplet_ids": executor.last_applied_frame_active_droplet_ids,
             "last_applied_frame_droplets": executor.last_applied_frame_droplets,
         },
-        "melting": runtime._melting_curve_status,
+        "melting": melting,
         "view": ({"streamer_source": runtime._streamer_source_name(runtime.system, streamer),
                   "electrode_overlay": bool(getattr(streamer, "electrode_overlay", False))}
                  if streamer is not None else {}),

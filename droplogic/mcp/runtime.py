@@ -39,6 +39,18 @@ from droplogic.utils.advanced_drop.common import (
     DROPLET_NAME_MAX_LENGTH,
     normalize_droplet_text,
 )
+from droplogic.utils.advanced_drop.checkpoint import (
+    droplet_from_data,
+    matrix_from_data,
+    plan_from_data,
+    read_checkpoint,
+    write_checkpoint,
+)
+from droplogic.utils.advanced_drop.experiment_state import (
+    LatestExperiment,
+    apply_saved_hardware,
+    snapshot_experiment,
+)
 from droplogic.utils.drop_vision.imaging_capture import (
     capture_channel_frame,
     snapshot_capture_settings,
@@ -304,6 +316,8 @@ class DropLogicMCPRuntime:
         self.loaded_at = None
         self.last_error = None
         self.last_visualizer_prepare_result = None
+        self._experiment_state: Optional[LatestExperiment] = None
+        self._experiment_restore_error: Optional[str] = None
         self._temperature_routine_lock = threading.RLock()
         self._temperature_routine_status: Optional[Dict[str, Any]] = None
         self._temperature_routine_thread: Optional[threading.Thread] = None
@@ -312,6 +326,7 @@ class DropLogicMCPRuntime:
         self._melting_curve_status: Optional[Dict[str, Any]] = None
         self._melting_curve_thread: Optional[threading.Thread] = None
         self._melting_curve_stop_event = threading.Event()
+        self._melting_curve_resume_spec: Optional[Dict[str, Any]] = None
         self._advanced_drop_job_lock = threading.RLock()
         self._advanced_drop_job_status: Optional[Dict[str, Any]] = None
         self._advanced_drop_job_thread: Optional[threading.Thread] = None
@@ -928,6 +943,17 @@ class DropLogicMCPRuntime:
             self.loaded_at = time.time()
             if self.system_name != "boxmini":
                 self._front_panel_claim("mcp", expression="idle", immediate=True, start_animation=True)
+            self._initialize_experiment_persistence()
+            if reset_matrix:
+                self._experiment_state.start_new()
+            elif self._experiment_state.restore_required:
+                try:
+                    self.restore_latest_experiment()
+                except Exception as exc:
+                    self._experiment_restore_error = str(exc)
+                    self._record_error("restore_latest_experiment", exc)
+            if not self._experiment_state.restore_required:
+                self._experiment_state.start(self._automatic_experiment_snapshot)
             self.last_visualizer_prepare_result = None
             if self.system_name == "boxmini":
                 try:
@@ -951,6 +977,12 @@ class DropLogicMCPRuntime:
     def close_system(self) -> Dict[str, Any]:
         """Close the current DropSystem, if any."""
         with self._lock:
+            if self._experiment_state is not None:
+                try:
+                    self._experiment_state.flush()
+                    self._experiment_state.stop()
+                except Exception as exc:
+                    self._record_error("experiment_state_stop", exc)
             self._temperature_routine_stop_event.set()
             self._melting_curve_stop_event.set()
             self._execution_wait_cancel_event.set()
@@ -982,6 +1014,8 @@ class DropLogicMCPRuntime:
             self.system = None
             self.system_name = None
             self.loaded_at = None
+            self._experiment_state = None
+            self._experiment_restore_error = None
             self.last_visualizer_prepare_result = None
             self._dashboard_live_state_cache = None
             self._dashboard_live_state_cached_at = 0.0
@@ -994,6 +1028,137 @@ class DropLogicMCPRuntime:
         status = self.close_system()
         self._front_panel_blackout()
         return status
+
+    def _initialize_experiment_persistence(self) -> None:
+        if self._experiment_state is not None:
+            try:
+                self._experiment_state.stop()
+            except Exception:
+                pass
+        self._experiment_state = LatestExperiment(self.config_file)
+        self._experiment_restore_error = None
+
+    def _automatic_experiment_snapshot(self):
+        if self.system is None:
+            return None
+        acquired = self._lock.acquire(blocking=False)
+        if not acquired:
+            return None
+        try:
+            executor = getattr(getattr(self.system, "advanced_drop", None), "executor", None)
+            state = getattr(executor, "state", None)
+            if state is not None and bool(getattr(state, "is_executing", False)):
+                return None
+            if state is not None and int(getattr(state, "current_frame", 0) or 0) == 0 and getattr(executor, "last_applied_frame_index", None) is not None:
+                return None
+            return snapshot_experiment(self, encode=True)
+        except Exception as exc:
+            self._record_error("experiment_snapshot", exc)
+            return None
+        finally:
+            self._lock.release()
+
+    def experiment_state_status(self) -> Dict[str, Any]:
+        state = self._experiment_state
+        if state is None:
+            return {"available": False, "restore_required": False, "can_restore": False}
+        result = state.status()
+        if self._experiment_restore_error:
+            result["restore_error"] = self._experiment_restore_error
+        return self.to_jsonable(result)
+
+    def _restore_checkpoint_payload(self, payload: Dict[str, Any], *, restore_hardware: bool) -> Dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise DropLogicMCPError("Saved experiment checkpoint is not an object.")
+        if payload.get("system_name") and self.system_name and str(payload["system_name"]).lower() != str(self.system_name).lower():
+            raise DropLogicMCPError(f"Checkpoint belongs to system {payload['system_name']!r}, not {self.system_name!r}.")
+        advanced = self.require_system().advanced_drop
+        executor = getattr(advanced, "executor", None)
+        if executor is None:
+            raise DropLogicMCPError("Loaded system does not expose a PlanExecutor.")
+        plan = plan_from_data(payload["plan"]) if payload.get("plan") is not None else None
+        droplets = [droplet_from_data(item) for item in payload.get("droplets") or []]
+        matrix = matrix_from_data(payload.get("matrix"))
+        executor_data = payload.get("executor") or {}
+        state_data = executor_data.get("state") or {}
+        saved_cursor = int(state_data.get("current_frame", 0) or 0)
+        saved_applied = executor_data.get("last_applied_frame_index")
+        if saved_applied is not None and saved_cursor != int(saved_applied) + 1:
+            raise DropLogicMCPError("Checkpoint cursor/applied-frame mismatch; refusing to restore ambiguous execution state.")
+        if not restore_hardware and matrix is not None:
+            current_matrix = np.asarray(self.require_system().state["electrode_matrix"]["matrix"])
+            if not np.array_equal(current_matrix, matrix):
+                raise DropLogicMCPError("Checkpoint matrix differs from the live matrix; restore_hardware=true is required.")
+        if restore_hardware:
+            apply_saved_hardware(self, payload)
+        advanced.droplets.clear()
+        advanced.droplets.extend(droplets)
+        if plan is not None:
+            advanced.plan = plan
+        executor.current_plan = plan
+        for key, value in state_data.items():
+            if hasattr(executor.state, key):
+                setattr(executor.state, key, value)
+        executor.state.is_executing = False
+        executor.last_applied_frame_index = executor_data.get("last_applied_frame_index")
+        executor.last_applied_frame_at = executor_data.get("last_applied_frame_at")
+        executor.last_applied_frame_active_droplet_ids = list(executor_data.get("last_applied_frame_active_droplet_ids") or [])
+        executor.last_applied_frame_matrix = matrix_from_data(executor_data.get("last_applied_frame_matrix"))
+        last_plan = executor_data.get("last_applied_frame_plan")
+        executor.last_applied_frame_plan = plan_from_data(last_plan) if last_plan else None
+        executor.last_applied_frame_droplets = [droplet_from_data(item) for item in executor_data.get("last_applied_frame_droplets") or []]
+        executor.stage_tracking_mode = executor_data.get("stage_tracking_mode", executor.stage_tracking_mode)
+        executor.fixed_stage_position = executor_data.get("fixed_stage_position")
+        executor.breakpoints = set(executor_data.get("breakpoints") or [])
+        executor.frame_delay = executor_data.get("frame_delay", executor.frame_delay)
+        executor.verify_positions = bool(executor_data.get("verify_positions", executor.verify_positions))
+        if hasattr(advanced, "timeline_state"):
+            advanced.timeline_state = copy.deepcopy(payload.get("timeline_state") or advanced.timeline_state)
+        restored_melting = copy.deepcopy(payload.get("melting"))
+        self._melting_curve_resume_spec = (
+            restored_melting.pop("resume_spec", None)
+            if isinstance(restored_melting, dict)
+            else None
+        )
+        self._melting_curve_status = restored_melting
+        if isinstance(self._melting_curve_status, dict):
+            self._melting_curve_status["running"] = False
+            self._melting_curve_status["paused"] = True
+            self._melting_curve_thread = None
+        if self._experiment_state is not None:
+            self._experiment_state.restored(payload)
+        self._experiment_restore_error = None
+        return {"ok": True, "experiment_id": payload.get("experiment_id"), "next_frame": int(getattr(executor.state, "current_frame", 0) or 0), "frame_count": len(getattr(plan, "frames", []) or []) if plan is not None else 0, "droplet_count": len(droplets), "paused": True}
+
+    def restore_latest_experiment(self) -> Dict[str, Any]:
+        self.require_system()
+        state = self._experiment_state or LatestExperiment(self.config_file)
+        self._experiment_state = state
+        if not state.restore_required:
+            return {"ok": False, "reason": "no_saved_experiment", "experiment_state": self.experiment_state_status()}
+        return self._restore_checkpoint_payload(read_checkpoint(state.path), restore_hardware=True)
+
+    def save_runtime_checkpoint(self, output_path: str) -> Dict[str, Any]:
+        self.require_system()
+        for label, thread in (("temperature routine", self._temperature_routine_thread), ("melting-curve capture", self._melting_curve_thread), ("planning job", self._advanced_drop_job_thread)):
+            if thread is not None and thread.is_alive():
+                raise DropLogicMCPError(f"Cannot save checkpoint while {label} is still active.")
+        if getattr(self.require_executor().state, "is_executing", False):
+            raise DropLogicMCPError("Pause execution before saving a runtime checkpoint.")
+        payload = snapshot_experiment(self, encode=True)
+        path = write_checkpoint(output_path, payload)
+        return {"ok": True, "path": str(path), "next_frame": payload["executor"]["state"]["current_frame"]}
+
+    def restore_runtime_checkpoint(self, input_path: str, restore_hardware: bool = True) -> Dict[str, Any]:
+        self.require_system()
+        if getattr(self.require_executor().state, "is_executing", False):
+            raise DropLogicMCPError("Pause execution before restoring a runtime checkpoint.")
+        return self._restore_checkpoint_payload(read_checkpoint(input_path), restore_hardware=restore_hardware)
+
+    def _ensure_experiment_restored(self) -> None:
+        state = self._experiment_state
+        if state is not None and state.restore_required:
+            raise DropLogicMCPError("The latest experiment has not finished restoring. Call restore_latest_experiment() before planning or executing.")
 
     def require_system(self):
         if self.system is None:
@@ -1014,6 +1179,7 @@ class DropLogicMCPRuntime:
         return advanced_drop
 
     def require_executor(self):
+        self._ensure_experiment_restored()
         advanced_drop = self.require_advanced_drop()
         executor = getattr(advanced_drop, "executor", None)
         if executor is None:
@@ -1210,6 +1376,7 @@ class DropLogicMCPRuntime:
             "allow_real_hardware": self.allow_real_hardware,
             "allow_unsafe_tools": self.allow_unsafe_tools,
             "config_file": self.config_file,
+            "experiment_state": self.experiment_state_status(),
             "context": self.context_status(),
             "capture": {
                 "root": self.capture_root,
@@ -3886,6 +4053,26 @@ class DropLogicMCPRuntime:
                 "mime_type": "",
                 "error": None,
             }
+            self._melting_curve_resume_spec = {
+                "steps": self.to_jsonable(steps),
+                "options": {
+                    "droplet_ids": self.to_jsonable(droplet_ids),
+                    "channels": self.to_jsonable(channels),
+                    "output_dir": output_dir,
+                    "capture_mode": capture_mode,
+                    "visualizer": visualizer,
+                    "frame_source": frame_source,
+                    "metadata": self.to_jsonable(metadata),
+                    "capture_source": capture_source,
+                    "restart_streamer": restart_streamer,
+                    "restore_low_light": restore_low_light,
+                    "image_format": image_format,
+                    "wait_before_check": wait_before_check,
+                    "wait_after_check": wait_after_check,
+                    "hold_policy": self._normalize_hold_policy(hold_policy),
+                },
+                "stop_on_error": bool(stop_on_error),
+            }
             self._melting_curve_thread = threading.Thread(
                 target=self._run_melting_curve_capture,
                 args=(
@@ -3943,6 +4130,46 @@ class DropLogicMCPRuntime:
                 }
             self._melting_curve_stop_event.set()
             self._melting_curve_status["cancel_requested"] = True
+            return self.melting_curve_capture_status()
+
+    def pause_melting_curve_capture(self) -> Dict[str, Any]:
+        with self._melting_curve_lock:
+            if self._melting_curve_status is None:
+                return {"ok": False, "paused": False, "reason": "no_capture"}
+            self._melting_curve_stop_event.set()
+            self._melting_curve_status["paused"] = True
+            self._melting_curve_status["cancel_requested"] = False
+            if self._melting_curve_resume_spec is None:
+                self._melting_curve_resume_spec = copy.deepcopy(self._melting_curve_status.get("resume_spec"))
+            self._melting_curve_status.pop("resume_spec", None)
+            return self.melting_curve_capture_status()
+
+    def resume_melting_curve_capture(self) -> Dict[str, Any]:
+        with self._melting_curve_lock:
+            status = self._melting_curve_status or {}
+            spec = self._melting_curve_resume_spec or status.get("resume_spec")
+            if not isinstance(spec, dict):
+                return {"ok": False, "paused": False, "reason": "no_resume_spec"}
+            if self._melting_curve_thread is not None and self._melting_curve_thread.is_alive():
+                return {"ok": False, "paused": True, "reason": "capture_running"}
+            completed = {int(item.get("index")) for item in status.get("results") or [] if isinstance(item, dict) and item.get("ok")}
+            steps = [step for step in spec.get("steps") or [] if int(step.get("index", 0)) not in completed]
+            if not steps:
+                status["paused"] = False
+                status["running"] = False
+                status["completed"] = True
+                return self.melting_curve_capture_status()
+            self._melting_curve_stop_event.clear()
+            status["paused"] = False
+            status["running"] = True
+            status["cancel_requested"] = False
+            self._melting_curve_thread = threading.Thread(
+                target=self._run_melting_curve_capture,
+                args=(status.get("routine_id"), steps, bool(spec.get("stop_on_error", True)), dict(spec.get("options") or {})),
+                name=f"DropLogicMeltingCurveCapture-{status.get('routine_id')}",
+                daemon=True,
+            )
+            self._melting_curve_thread.start()
             return self.melting_curve_capture_status()
 
     def visualizer_call(
@@ -10813,8 +11040,8 @@ class DropLogicMCPRuntime:
                     settle_timeout_seconds=step["settle_timeout_seconds"],
                     sample_interval_seconds=step["sample_interval_seconds"],
                     require_settle=step["require_settle"],
-                    max_samples=step["max_samples"],
-                    hold_policy=step["hold_policy"],
+                    max_samples=int(step.get("max_samples", 20)),
+                    hold_policy=str(step.get("hold_policy", options.get("hold_policy", "stable"))),
                     stop_event=self._temperature_routine_stop_event,
                     status_callback=lambda sample, rid=routine_id: self._update_temperature_routine_status(
                         rid,
@@ -10894,8 +11121,8 @@ class DropLogicMCPRuntime:
                     settle_timeout_seconds=step["settle_timeout_seconds"],
                     sample_interval_seconds=step["sample_interval_seconds"],
                     require_settle=step["require_settle"],
-                    max_samples=step["max_samples"],
-                    hold_policy=step["hold_policy"],
+                    max_samples=int(step.get("max_samples", 20)),
+                    hold_policy=str(step.get("hold_policy", options.get("hold_policy", "stable"))),
                     stop_event=self._melting_curve_stop_event,
                     status_callback=lambda sample, rid=routine_id: self._update_melting_curve_status(
                         rid,

@@ -304,6 +304,21 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         )
 
     @mcp.tool()
+    def restore_latest_experiment() -> Dict[str, Any]:
+        """Restore the saved plan, droplets and executor cursor into the live runtime."""
+        return _runtime_call(runtime.restore_latest_experiment)
+
+    @mcp.tool()
+    def save_runtime_checkpoint(output_path: str) -> Dict[str, Any]:
+        """Save a versioned plan/droplet/executor checkpoint after pausing execution."""
+        return _runtime_call(runtime.save_runtime_checkpoint, output_path)
+
+    @mcp.tool()
+    def restore_runtime_checkpoint(input_path: str, restore_hardware: bool = True) -> Dict[str, Any]:
+        """Restore a versioned plan/droplet/executor checkpoint into the live runtime."""
+        return _runtime_call(runtime.restore_runtime_checkpoint, input_path, restore_hardware=restore_hardware)
+
+    @mcp.tool()
     def runtime_status(detail: str = "compact") -> Dict[str, Any]:
         """Return lightweight runtime status; compact detail includes hardware queue totals."""
         return _runtime_call(runtime.status, detail=detail)
