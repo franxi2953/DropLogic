@@ -118,14 +118,14 @@ Use these to define and edit the logical droplet set:
 | `update_droplet_target` | Change a droplet target before planning |
 | `update_droplet_targets` | Change many targets before planning |
 | `update_droplet_position` | Correct the logical current position |
-| `droplets_summary` | Inspect active and historical droplets, metadata, and parent lineage; optionally filter by `droplet_ids` or `active_only` |
+| `droplets_summary` | Inspect active and historical droplets, metadata, and parent lineage; use `detail="ids"` for exact low-token IDs or filter by `droplet_ids` and `active_only` |
 | `droplet_info` | Inspect one active or historical droplet by ID |
 
 `update_droplet_target` and `update_droplet_targets` validate the proposed final active-droplet layout before mutating targets. If the result contains `target_validation.ok=false`, the targets were not changed; inspect `blocking_issues`, `warnings`, and `suggested_targets` before calling `plan_move`. Use `clear_droplet_state(reset_executor=true)` when starting a clean logical protocol in an already-loaded runtime; it resets AdvancedDrop state, not physical electrodes, so call `emergency_stop(deactivate_electrodes=true)` first when hardware must be turned off.
 
 #### Droplet context and lineage
 
-Each droplet record can store a short, normally one-word `name` and a representative one-sentence `description`. These fields are persistent operator/agent context: read one with `droplet_info(droplet_id=...)`, a selected set with `droplets_summary(droplet_ids=[...])`, or active records with `droplets_summary(active_only=true)`. An unfiltered `droplets_summary()` returns all historical records and can be large. The compact execution status includes active IDs but only a bounded subset of droplet details. AdvancedDrop droplets are not in `system.state`, so `read_state(path="droplets...")` and `state_summary(path="droplets...")` cannot read them. Write text with `create_droplet`, `add_droplets`, or `set_droplet_metadata`. Derived droplets carry `parent_ids` automatically. Names and descriptions are deliberately not inherited by children. `delete_droplet` inactivates the record rather than erasing it, preserving its metadata and lineage for history and audit.
+Each droplet record can store a short, normally one-word `name` and a representative one-sentence `description`. These fields are persistent operator/agent context: get exact active IDs with `droplets_summary(detail="ids", active_only=true)`, read one with `droplet_info(droplet_id=...)`, or a selected set with `droplets_summary(droplet_ids=[...])`. An unfiltered full `droplets_summary()` returns all historical records and can be large. The compact execution status includes active IDs but only a bounded subset of droplet details. AdvancedDrop droplets are not in `system.state`, so `read_state(path="droplets...")` and `state_summary(path="droplets...")` cannot read them. Write text with `create_droplet`, `add_droplets`, or `set_droplet_metadata`. Derived droplets carry `parent_ids` automatically. Names and descriptions are deliberately not inherited by children. `delete_droplet` inactivates the record rather than erasing it, preserving its metadata and lineage for history and audit.
 
 ### Planning Primitive Tools
 

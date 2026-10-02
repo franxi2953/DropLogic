@@ -4684,8 +4684,11 @@ class DropLogicMCPRuntime:
         self,
         droplet_ids: Optional[List[int]] = None,
         active_only: bool = False,
+        detail: str = "full",
     ) -> Dict[str, Any]:
         """Read registry records without expanding unrelated droplet history."""
+        if detail not in {"full", "ids"}:
+            raise DropLogicMCPError("detail must be 'full' or 'ids'")
         requested_ids = None
         if droplet_ids is not None:
             if not isinstance(droplet_ids, list) or any(
@@ -4696,7 +4699,7 @@ class DropLogicMCPRuntime:
         advanced_drop = self.require_advanced_drop()
         with self._lock:
             summary = self.to_jsonable(advanced_drop.droplets.get_droplets_summary())
-        if requested_ids is None and not active_only:
+        if requested_ids is None and not active_only and detail == "full":
             return summary
         entries = summary.get("droplets") or []
         selected = [
@@ -4704,7 +4707,12 @@ class DropLogicMCPRuntime:
             if (requested_ids is None or entry.get("id") in requested_ids)
             and (not active_only or entry.get("active"))
         ]
-        summary["droplets"] = selected
+        if detail == "ids":
+            summary.pop("droplets", None)
+            summary["droplet_ids"] = [entry["id"] for entry in selected]
+            summary["active_droplet_ids"] = [entry["id"] for entry in selected if entry.get("active")]
+        else:
+            summary["droplets"] = selected
         summary["returned_count"] = len(selected)
         if requested_ids is not None:
             summary["missing_droplet_ids"] = sorted(

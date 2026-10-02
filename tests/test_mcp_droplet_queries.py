@@ -38,11 +38,19 @@ class MCPDropletQueryTests(unittest.TestCase):
         with self.assertRaisesRegex(DropLogicMCPError, "Droplet 99 not found"):
             self.runtime.droplet_info(99)
 
+    def test_ids_detail_keeps_complete_active_list_without_records(self):
+        result = self.runtime.droplets_summary(active_only=True, detail="ids")
+        self.assertEqual(result["droplet_ids"], [2, 3])
+        self.assertEqual(result["active_droplet_ids"], [2, 3])
+        self.assertNotIn("droplets", result)
+
     def test_rejects_invalid_ids(self):
         with self.assertRaisesRegex(DropLogicMCPError, "integer IDs"):
             self.runtime.droplets_summary(droplet_ids=[True])
         with self.assertRaisesRegex(DropLogicMCPError, "integer"):
             self.runtime.droplet_info(True)
+        with self.assertRaisesRegex(DropLogicMCPError, "detail must"):
+            self.runtime.droplets_summary(detail="unknown")
 
 
 if __name__ == "__main__":

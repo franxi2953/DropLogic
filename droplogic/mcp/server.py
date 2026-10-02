@@ -922,12 +922,14 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
     def droplets_summary(
         droplet_ids: Optional[List[int]] = None,
         active_only: bool = False,
+        detail: str = "full",
     ) -> Dict[str, Any]:
-        """Read droplet registry records and metadata. Filter by droplet_ids or active_only to limit output; no filter returns all history. AdvancedDrop droplets are not in read_state/state_summary paths."""
+        """Read droplet registry. Use detail='ids' for exact low-token IDs, droplet_ids to select records, or active_only to filter; unfiltered full history can be large. AdvancedDrop droplets are not in read_state/state_summary paths."""
         return _runtime_call(
             runtime.droplets_summary,
             droplet_ids=droplet_ids,
             active_only=active_only,
+            detail=detail,
         )
 
     @mcp.tool()
