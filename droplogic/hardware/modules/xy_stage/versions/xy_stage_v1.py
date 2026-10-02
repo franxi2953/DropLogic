@@ -61,6 +61,7 @@ class XYStageV1:
         self.station_type = (ctypes.c_ushort * 1)(2)
         self.connected = False
         self._motion_command_lock = threading.RLock()
+        self._backlash_preload_axis = None
         self._last_direction_by_axis = {axis_name: None for axis_name in self.AXIS_MAPPING}
         self._backlash_steps = {direction: None for direction in self.BACKLASH_DIRECTIONS}
         self._raw_position_by_axis = {axis_name: None for axis_name in self.AXIS_MAPPING}
@@ -235,7 +236,7 @@ class XYStageV1:
             time.sleep(0.05)
         return False
 
-    def _read_raw_position(self, axis_name):
+    def _read_raw_position(self, axis_name, *, recover_on_error=True):
         """Read the hardware position directly, without logical backlash correction."""
         axis = self.AXIS_MAPPING.get(axis_name)
         if axis is None:
@@ -249,11 +250,13 @@ class XYStageV1:
             )
             if result != 0:
                 self.logger.error(f"Failed to get raw position of axis {axis_name}. Error code: {result}")
-                self.stop_motion(axis_name)
+                if recover_on_error:
+                    self.stop_motion(axis_name)
                 return None
         except Exception as e:
             self.logger.error(f"Failed to retrieve raw position for axis {axis_name}: {e}")
-            self.close()
+            if recover_on_error:
+                self.close()
             raise
 
         return int(position.value)
@@ -577,8 +580,12 @@ class XYStageV1:
             target_offset = self._get_target_offset_for_direction(axis_name, current_direction)
 
             if current_offset != target_offset:
-                if not self._preload_axis_backlash(axis_name, target_offset, current_corrected_position):
-                    return False
+                self._backlash_preload_axis = axis_name
+                try:
+                    if not self._preload_axis_backlash(axis_name, target_offset, current_corrected_position):
+                        return False
+                finally:
+                    self._backlash_preload_axis = None
                 current_raw_position = self._raw_position_by_axis.get(axis_name)
             else:
                 self._update_axis_tracking_state(
@@ -862,11 +869,46 @@ class XYStageV1:
             self.logger.error(f"Invalid axis: {axis}")
             return None
 
-        with self._motion_command_lock:
+        if not self._motion_command_lock.acquire(blocking=False):
+            if self._backlash_preload_axis == axis_name:
+                return self._corrected_position_by_axis.get(axis_name)
+            # Position reads must remain live while a move owns the command
+            # lock. The controller's read operation is independent of motion
+            # commands, so publish a real sample without waiting for preload.
+            raw_position = self._read_raw_position(axis_name)
+            if raw_position is None:
+                return self._corrected_position_by_axis.get(axis_name)
+            offset = int(self._corrected_offset_by_axis.get(axis_name, 0) or 0)
+            corrected_position = int(raw_position) - offset
+            self._raw_position_by_axis[axis_name] = int(raw_position)
+            self._corrected_position_by_axis[axis_name] = corrected_position
+            self._publish_axis_position(axis_name, corrected_position)
+            return corrected_position
+        try:
             corrected_position = self._refresh_axis_position_from_hardware(axis_name)
             if corrected_position is None:
                 return None
             return int(corrected_position)
+        finally:
+            self._motion_command_lock.release()
+
+    def get_live_position(self, axis):
+        """Read the controller for telemetry; never substitute a cached position."""
+        axis_name = self._normalize_axis_name(axis)
+        if axis_name is None:
+            return None
+        acquired = self._motion_command_lock.acquire(blocking=False)
+        try:
+            if not acquired and self._backlash_preload_axis == axis_name:
+                return None
+            raw_position = self._read_raw_position(axis_name, recover_on_error=False)
+            if raw_position is None:
+                return None
+            offset = int(self._corrected_offset_by_axis.get(axis_name, 0) or 0)
+            return int(raw_position) - offset
+        finally:
+            if acquired:
+                self._motion_command_lock.release()
 
     def stop_motion(self, axis, stop_mode=0):
         """Stop the motion of the specified axis immediately for safety."""

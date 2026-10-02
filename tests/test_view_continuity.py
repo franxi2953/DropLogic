@@ -21,15 +21,16 @@ class ViewContinuityTests(TestCase):
         r.configure_microscope_imaging(channel="FAM", stabilization_wait=0)
         self.assertTrue(streamer.electrode_overlay)
 
-    def test_live_snapshot_reads_position_and_exposes_overlay(self):
+    def test_live_snapshot_does_not_poll_stage_and_exposes_overlay(self):
         r = runtime()
-        r._read_stage_position = Mock(return_value={"X": 800, "Y": 900, "Z": 10})
+        r._read_stage_position = Mock(side_effect=AssertionError("stage read belongs to telemetry"))
         r.state_summary = Mock(return_value={"value": {"xy_stage": {"position": {"X": 0, "Y": 0}}}})
         r.status = Mock(return_value={"visualizers": {"streamer": {"electrode_overlay": False}}})
         r.matrix_voltage_status = Mock(return_value={})
         result = r._dashboard_live_state_snapshot()
-        self.assertEqual(result["state"]["value"]["xy_stage"]["position"]["X"], 800)
-        self.assertGreater(result["state"]["stage_observed_at"], 0)
+        self.assertEqual(result["state"]["value"]["xy_stage"]["position"]["X"], 0)
+        self.assertNotIn("stage_observed_at", result["state"])
+        r._read_stage_position.assert_not_called()
         compact = r._compact_visualizer_status({"streamer": {"electrode_overlay": False}})
         self.assertIs(compact["streamer"]["electrode_overlay"], False)
 

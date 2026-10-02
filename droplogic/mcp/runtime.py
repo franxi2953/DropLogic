@@ -319,6 +319,12 @@ class DropLogicMCPRuntime:
         self._real_hardware_lock_path: Optional[str] = None
         self._real_hardware_lock_system: Optional[str] = None
         self.dashboard_scene_path = os.environ.get("DROPLOGIC_DASHBOARD_SCENE_PATH")
+        self.dashboard_stage_path = (
+            os.path.join(os.path.dirname(self.dashboard_scene_path), "stage_readback.json")
+            if self.dashboard_scene_path else None
+        )
+        self._dashboard_stage_writer_thread: Optional[threading.Thread] = None
+        self._dashboard_stage_writer_stop_event = threading.Event()
         self._dashboard_scene_write_lock = threading.RLock()
         self._dashboard_scene_writer_thread: Optional[threading.Thread] = None
         self._dashboard_scene_writer_stop_event = threading.Event()
@@ -373,11 +379,11 @@ class DropLogicMCPRuntime:
 
     @staticmethod
     def _dashboard_scene_interval() -> float:
-        raw = os.environ.get("DROPLOGIC_DASHBOARD_SCENE_INTERVAL_SECONDS", "0.1")
+        raw = os.environ.get("DROPLOGIC_DASHBOARD_SCENE_INTERVAL_SECONDS", "0.05")
         try:
             value = float(raw)
         except (TypeError, ValueError):
-            value = 0.1
+            value = 0.05
         return max(0.05, min(5.0, value))
 
     @staticmethod
@@ -1013,8 +1019,10 @@ class DropLogicMCPRuntime:
         if not self.dashboard_scene_path:
             return
         self._start_dashboard_scene_writer_thread()
+        self._start_dashboard_stage_writer_thread()
 
     def _detach_dashboard_scene_writer(self, system: Any) -> None:
+        self._stop_dashboard_stage_writer_thread()
         executor = getattr(getattr(system, "advanced_drop", None), "executor", None)
         if executor is None:
             self._stop_dashboard_scene_writer_thread()
@@ -1078,9 +1086,57 @@ class DropLogicMCPRuntime:
                 self.write_dashboard_scene_snapshot()
             except Exception:
                 pass
-            interval = max(0.05, float(getattr(self, "_dashboard_scene_interval_seconds", 0.1)))
+            interval = max(0.05, float(getattr(self, "_dashboard_scene_interval_seconds", 0.05)))
             if self._dashboard_scene_writer_stop_event.wait(interval):
                 break
+
+    def _start_dashboard_stage_writer_thread(self) -> None:
+        if not self.dashboard_stage_path:
+            return
+        thread = self._dashboard_stage_writer_thread
+        if thread is not None and thread.is_alive():
+            return
+        self._dashboard_stage_writer_stop_event.clear()
+        self._dashboard_stage_writer_thread = threading.Thread(
+            target=self._dashboard_stage_writer_loop,
+            name=f"DropLogicStageReadback-{self.session_id}",
+            daemon=True,
+        )
+        self._dashboard_stage_writer_thread.start()
+
+    def _stop_dashboard_stage_writer_thread(self) -> None:
+        self._dashboard_stage_writer_stop_event.set()
+        thread = self._dashboard_stage_writer_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.0)
+        self._dashboard_stage_writer_thread = None
+
+    def _dashboard_stage_writer_loop(self) -> None:
+        path = self.dashboard_stage_path
+        if not path:
+            return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        while not self._dashboard_stage_writer_stop_event.is_set():
+            started = time.monotonic()
+            read_started_at = time.time()
+            try:
+                position = self._read_stage_live_position()
+                if position is not None:
+                    observed_at = time.time()
+                    payload = {
+                        "session_id": self.session_id,
+                        "read_started_at": read_started_at,
+                        "observed_at": observed_at,
+                        "read_duration_ms": round((time.monotonic() - started) * 1000.0, 3),
+                        "position": position,
+                    }
+                    temp_path = f"{path}.{self.session_id}.tmp"
+                    with open(temp_path, "w", encoding="utf-8") as handle:
+                        json.dump(payload, handle, separators=(",", ":"))
+                    os.replace(temp_path, path)
+            except Exception:
+                pass
+            self._dashboard_stage_writer_stop_event.wait(max(0.001, 0.02 - (time.monotonic() - started)))
 
     # ---------------------------------------------------------------------
     # Read/observe
@@ -1348,7 +1404,7 @@ class DropLogicMCPRuntime:
                 compact[name]["frame_metrics"] = entry.get("frame_metrics")
         return compact
 
-    def health_check(self) -> Dict[str, Any]:
+    def health_check(self, detail: str = "full") -> Dict[str, Any]:
         """Return a health snapshot for agent supervision."""
         system = self.system
         queue_workers = {}
@@ -1360,12 +1416,20 @@ class DropLogicMCPRuntime:
                 }
 
         workers_ok = all(item["alive"] for item in queue_workers.values()) if queue_workers else True
-        return {
+        health = {
             "ok": system is not None and workers_ok,
             "session_id": self.session_id,
             "system": self.system_name,
             "system_loaded": system is not None,
             "queue_workers": queue_workers,
+            "last_error": self.to_jsonable(self.last_error),
+            "recommended_action": None
+            if system is not None and workers_ok
+            else "restart_system",
+        }
+        if detail == "guard":
+            return health
+        health.update({
             "executor": self.to_jsonable(
                 getattr(getattr(system, "advanced_drop", None), "executor", None).status()
                 if system is not None
@@ -1374,11 +1438,8 @@ class DropLogicMCPRuntime:
                 else None
             ),
             "modules": self.module_busy_status() if system is not None else {},
-            "last_error": self.to_jsonable(self.last_error),
-            "recommended_action": None
-            if system is not None and workers_ok
-            else "restart_system",
-        }
+        })
+        return health
 
     def restart_system(
         self,
@@ -6561,6 +6622,7 @@ class DropLogicMCPRuntime:
         error may be reported as a warning when readback proves the target was
         reached.
         """
+        started_at = time.perf_counter()
         system = self.require_system()
         if position is not None and preset is not None:
             raise DropLogicMCPError("Use either position or preset, not both.")
@@ -6572,6 +6634,42 @@ class DropLogicMCPRuntime:
 
         target_position = self._normalize_stage_axis_update(position)
         xy_stage = getattr(system, "xy_stage", None)
+
+        # Dashboard clicks explicitly request a fire-and-readback move.  Do
+        # not touch the controller before enqueueing that command: position
+        # and motion-complete reads acquire the same vendor lock as movement
+        # and can otherwise add seconds of latency while another operation is
+        # in progress.  The dedicated stage_readback channel is the source of
+        # truth for the resulting motion.
+        if not wait_for_queue and not wait_for_completion:
+            result = system.update_state(
+                "xy_stage.position",
+                dict(target_position),
+            )
+            enqueue_ms = round((time.perf_counter() - started_at) * 1000.0, 3)
+            update_result = self.to_jsonable(result)
+            return {
+                "ok": True,
+                "preset": preset,
+                "resolved_preset": self.to_jsonable(resolved_preset),
+                "target_position": target_position,
+                "actual_position": None,
+                "update_result": update_result,
+                "stage_enqueued_at": update_result.get("enqueued_at")
+                if isinstance(update_result, dict) else None,
+                "stage_queue_priority": update_result.get("priority")
+                if isinstance(update_result, dict) else None,
+                "queue_wait": {
+                    "ok": None,
+                    "timed_out": False,
+                    "pending_commands": None,
+                    "skipped": "not_requested",
+                },
+                "motion_complete": False,
+                "queued_only": True,
+                "enqueue_ms": enqueue_ms,
+            }
+
         actual_before = self._read_stage_position(xy_stage)
         stage_idle = True
         if xy_stage is not None and hasattr(xy_stage, "is_motion_complete"):
@@ -6583,7 +6681,7 @@ class DropLogicMCPRuntime:
         if (
             xy_stage is not None
             and stage_idle
-            and self._stage_positions_close(target_position, actual_before)
+            and self._stage_positions_close(target_position, actual_before, tolerance_steps=0)
         ):
             queue_summary = self._hardware_queue_summary()
             response = {
@@ -8051,6 +8149,26 @@ class DropLogicMCPRuntime:
             else []
         )
         plan_summary = self.plan_summary(plan)
+        action_revision_payload = [
+            {
+                "id": action.get("id"),
+                "type": action.get("type"),
+                "frame_span": action.get("frame_span"),
+                "paths": [
+                    {
+                        "key": path.get("key"),
+                        "droplet_id": path.get("droplet_id"),
+                        "path_length": path.get("path_length"),
+                        "path": path.get("path"),
+                    }
+                    for path in action.get("paths") or []
+                ],
+            }
+            for action in action_paths
+        ]
+        path_revision = hashlib.sha256(
+            json.dumps(action_revision_payload, sort_keys=True, ensure_ascii=True, default=str).encode("utf-8")
+        ).hexdigest()[:16] if include_action_paths else None
         revision_payload = {
             "system": self.system_name,
             "matrix_hash": (
@@ -8067,28 +8185,18 @@ class DropLogicMCPRuntime:
             else None,
             "frame_index": frame_index,
             "frame_count": frame_count,
-            "executor_frame": (executor_status or {}).get("current_frame")
-            if isinstance(executor_status, dict)
-            else None,
             "droplets": [
                 {
                     "id": droplet.get("id"),
                     "position": droplet.get("position"),
                     "target": droplet.get("target"),
                     "bbox": droplet.get("bbox"),
+                    "path": droplet.get("path"),
                 }
                 for droplet in droplets
             ],
             "coordinate_mapping": coordinate_mapping,
-            "actions": [
-                {
-                    "id": action.get("id"),
-                    "type": action.get("type"),
-                    "frame_span": action.get("frame_span"),
-                    "path_count": len(action.get("paths") or []),
-                }
-                for action in action_paths
-            ],
+            "path_revision": path_revision,
         }
         revision = hashlib.sha256(
             json.dumps(
@@ -8115,6 +8223,7 @@ class DropLogicMCPRuntime:
         }
         if include_action_paths:
             plan_payload["actions"] = action_paths
+            plan_payload["path_revision"] = path_revision
         timeline_control = self._advanced_drop_timeline_status(advanced_drop)
 
         return {
@@ -8283,11 +8392,6 @@ class DropLogicMCPRuntime:
                 visualizers = None
             try:
                 state = self.state_summary()
-                observed_stage_position = self._read_stage_position()
-                if observed_stage_position:
-                    state = self._attach_stage_position_to_state(
-                        state, observed_stage_position, captured_at
-                    )
                 try:
                     voltage_status = self.matrix_voltage_status()
                 except Exception as exc:
@@ -8311,27 +8415,6 @@ class DropLogicMCPRuntime:
             self._dashboard_live_state_cache = copy.deepcopy(cache)
             self._dashboard_live_state_cached_at = now
             return cache
-
-    def _attach_stage_position_to_state(
-        self, state: Any, position: Dict[str, int], observed_at: float
-    ) -> Any:
-        """Overlay a fresh hardware stage read on the compact dashboard state."""
-        if not isinstance(state, dict):
-            return state
-        root = state.get("value")
-        if not isinstance(root, dict):
-            return state
-        stage = root.get("xy_stage")
-        if not isinstance(stage, dict):
-            stage = {}
-        next_stage = dict(stage)
-        next_stage["position"] = self.to_jsonable(position)
-        next_root = dict(root)
-        next_root["xy_stage"] = next_stage
-        next_state = dict(state)
-        next_state["value"] = next_root
-        next_state["stage_observed_at"] = float(observed_at)
-        return next_state
 
     def _attach_voltage_status_to_state(self, state: Any, voltage_status: Any) -> Any:
         if not isinstance(state, dict):
@@ -8388,7 +8471,6 @@ class DropLogicMCPRuntime:
 
         events = list(getattr(plan, "events", []) or [])
         event_ids_by_frame = list(getattr(plan, "event_id_per_frame", []) or [])
-        event_span_index = self._execution_scene_event_span_index(event_ids_by_frame)
         active_by_frame = list(getattr(plan, "active_droplets_per_frame", []) or [])
         trajectories = getattr(plan, "droplet_trajectories", {}) or {}
         droplets = list(getattr(advanced_drop, "droplets", []) or [])
@@ -8404,6 +8486,8 @@ class DropLogicMCPRuntime:
         )
         if self._dashboard_timeline_cache_key == cache_key and self._dashboard_timeline_cache is not None:
             return self._dashboard_timeline_cache
+
+        event_span_index = self._execution_scene_event_span_index(event_ids_by_frame)
 
         event_type_by_id: Dict[str, str] = {}
         event_data_by_id: Dict[str, Dict[str, Any]] = {}
@@ -8542,9 +8626,10 @@ class DropLogicMCPRuntime:
             trajectory_key.append(
                 (
                     self.to_jsonable(raw_id),
-                    len(points),
-                    self.to_jsonable(points[0]) if points else None,
-                    self.to_jsonable(points[-1]) if points else None,
+                    tuple(
+                        tuple(point) if isinstance(point, (list, tuple)) else self.to_jsonable(point)
+                        for point in points
+                    ),
                 )
             )
         return (
@@ -11191,6 +11276,41 @@ class DropLogicMCPRuntime:
                 return None
             values[axis] = int(position)
         return values
+
+    def _read_stage_live_position(self) -> Optional[Dict[str, int]]:
+        """Read all three controller axes without accepting cached fallbacks."""
+        stage = getattr(self.system, "xy_stage", None) if self.system is not None else None
+        if stage is None:
+            return None
+        read_axis = getattr(stage, "get_live_position", None)
+        if not callable(read_axis):
+            return None
+        values = {}
+        for axis in ("X", "Y", "Z"):
+            try:
+                position = read_axis(axis)
+            except Exception:
+                return None
+            if position is None:
+                return None
+            values[axis] = int(position)
+        return values
+
+    def stage_position_lightweight(self) -> Dict[str, Any]:
+        """Read only stage coordinates for high-rate dashboard readback."""
+        position = self._read_stage_live_position()
+        observed_at = time.time()
+        stage = getattr(self.system, "xy_stage", None) if self.system is not None else None
+        try:
+            complete = bool(stage) and all(stage.is_motion_complete(axis) for axis in ("X", "Y", "Z"))
+        except Exception:
+            complete = None
+        return {
+            "ok": position is not None,
+            "position": position,
+            "observed_at": observed_at,
+            "motion_complete": complete,
+        }
 
     def _queue_wait_false_but_stage_reached_target(
         self, queue_wait: Optional[Dict[str, Any]]

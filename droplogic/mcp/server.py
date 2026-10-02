@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import threading
+import time
 from io import TextIOWrapper
 from typing import Any, Callable, Dict, List, Optional, TypeVar
 
@@ -177,16 +178,20 @@ def _redirect_native_stdout_to_stderr():
                 pass
 
 
-def _runtime_call(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+def _runtime_call(
+    fn: Callable[..., _T], *args: Any, _skip_lifecycle_hooks: bool = False, **kwargs: Any
+) -> _T:
     """Run DropLogic code without letting hardware/library stdout corrupt stdio MCP."""
     # FastMCP may dispatch synchronous tools on different worker threads.
     # The runtime owns one hardware controller and stdout redirection changes
     # process-global state, so both must be protected as one critical section.
+    requested_at = time.perf_counter()
     with _RUNTIME_CALL_LOCK:
+        acquired_at = time.perf_counter()
         runtime = getattr(fn, "__self__", None)
         tool_name = getattr(fn, "__name__", "tool")
         starter = getattr(runtime, "on_tool_start", None)
-        if callable(starter):
+        if callable(starter) and not _skip_lifecycle_hooks:
             try:
                 starter(tool_name)
             except Exception:
@@ -203,11 +208,19 @@ def _runtime_call(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
                         pass
                 raise
             success_hook = getattr(runtime, "on_tool_success", None)
-            if callable(success_hook):
+            if callable(success_hook) and not _skip_lifecycle_hooks:
                 try:
                     success_hook(tool_name)
                 except Exception:
                     pass
+            if _skip_lifecycle_hooks and isinstance(result, dict):
+                result = {
+                    **result,
+                    "runtime_timing": {
+                        "lock_wait_ms": round((acquired_at - requested_at) * 1000.0, 3),
+                        "call_ms": round((time.perf_counter() - acquired_at) * 1000.0, 3),
+                    },
+                }
             return result
 
 
@@ -296,9 +309,14 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         return _runtime_call(runtime.status, detail=detail)
 
     @mcp.tool()
-    def health_check() -> Dict[str, Any]:
+    def health_check(detail: str = "full") -> Dict[str, Any]:
         """Return MCP runtime, worker, executor and module health information."""
-        return _runtime_call(runtime.health_check)
+        return _runtime_call(runtime.health_check, detail=detail)
+
+    @mcp.tool()
+    def stage_position_lightweight() -> Dict[str, Any]:
+        """Read only real XY stage coordinates for live dashboard readback."""
+        return _runtime_call(runtime.stage_position_lightweight)
 
     @mcp.tool()
     def capabilities() -> Dict[str, Any]:
@@ -1296,6 +1314,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             poll_interval=poll_interval,
             wait_for_queue=wait_for_queue,
             wait_for_completion=wait_for_completion,
+            _skip_lifecycle_hooks=not wait_for_queue and not wait_for_completion,
         )
 
     @mcp.tool()
