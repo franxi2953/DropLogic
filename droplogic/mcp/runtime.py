@@ -4684,11 +4684,11 @@ class DropLogicMCPRuntime:
         self,
         droplet_ids: Optional[List[int]] = None,
         active_only: bool = False,
-        detail: str = "full",
+        detail: str = "auto",
     ) -> Dict[str, Any]:
-        """Read registry records without expanding unrelated droplet history."""
-        if detail not in {"full", "ids"}:
-            raise DropLogicMCPError("detail must be 'full' or 'ids'")
+        """Return compact IDs by default, or selected detailed registry records."""
+        if detail not in {"auto", "full", "ids"}:
+            raise DropLogicMCPError("detail must be 'auto', 'full', or 'ids'")
         requested_ids = None
         if droplet_ids is not None:
             if not isinstance(droplet_ids, list) or any(
@@ -4698,16 +4698,15 @@ class DropLogicMCPRuntime:
             requested_ids = set(droplet_ids)
         advanced_drop = self.require_advanced_drop()
         with self._lock:
-            summary = self.to_jsonable(advanced_drop.droplets.get_droplets_summary())
-        if requested_ids is None and not active_only and detail == "full":
-            return summary
+            summary = dict(self.to_jsonable(advanced_drop.droplets.get_droplets_summary()))
+        resolved_detail = ("full" if requested_ids is not None else "ids") if detail == "auto" else detail
         entries = summary.get("droplets") or []
         selected = [
             entry for entry in entries
             if (requested_ids is None or entry.get("id") in requested_ids)
             and (not active_only or entry.get("active"))
         ]
-        if detail == "ids":
+        if resolved_detail == "ids":
             summary.pop("droplets", None)
             summary["droplet_ids"] = [entry["id"] for entry in selected]
             summary["active_droplet_ids"] = [entry["id"] for entry in selected if entry.get("active")]
@@ -4718,6 +4717,10 @@ class DropLogicMCPRuntime:
             summary["missing_droplet_ids"] = sorted(
                 requested_ids - {entry.get("id") for entry in entries}
             )
+        summary["agent_hint"] = (
+            "To inspect particular droplets in detail, call "
+            "droplets_summary(droplet_ids=[...])."
+        )
         return summary
 
     def droplet_info(self, droplet_id: int) -> Dict[str, Any]:
