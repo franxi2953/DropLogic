@@ -854,7 +854,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
 
     @mcp.tool()
     def add_droplets(droplets: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Create multiple logical droplets. Each entry needs id/droplet_id, origin=[row,col], and normally target=[row,col]."""
+        """Create multiple logical droplets. Each entry needs id/droplet_id and origin=[row,col]; optional name and description preserve context for later agents."""
         return _runtime_call(runtime.add_droplets, droplets)
 
     @mcp.tool()
