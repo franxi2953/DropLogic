@@ -934,7 +934,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
 
     @mcp.tool()
     def droplet_info(droplet_id: int) -> Dict[str, Any]:
-        """Read one active or historical droplet by ID, including position, shape size, name, description, and parent_ids. Use this instead of read_state(path='droplets.ID')."""
+        """Read one active or historical droplet by ID, including top-left position, target, relative shape, name, description, and parent_ids. Use this instead of read_state(path='droplets.ID')."""
         return _runtime_call(runtime.droplet_info, droplet_id)
 
     @mcp.tool()
