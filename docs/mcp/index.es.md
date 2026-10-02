@@ -116,13 +116,14 @@ Usa estas tools para definir y editar el conjunto logico de gotas:
 | `update_droplet_target` | Cambia el objetivo antes de planificar |
 | `update_droplet_targets` | Cambia varios objetivos antes de planificar |
 | `update_droplet_position` | Corrige la posicion logica actual |
-| `droplets_summary` | Inspecciona gotas activas e historicas, metadatos y padres |
+| `droplets_summary` | Inspecciona gotas activas e historicas, metadatos y padres; permite filtrar por `droplet_ids` o `active_only` |
+| `droplet_info` | Inspecciona una gota activa o historica por ID |
 
 `update_droplet_target` y `update_droplet_targets` validan el layout final de gotas activas antes de mutar objetivos. Si el resultado contiene `target_validation.ok=false`, los objetivos no cambiaron; inspecciona `blocking_issues`, `warnings` y `suggested_targets` antes de llamar `plan_move`. Usa `clear_droplet_state(reset_executor=true)` al empezar un protocolo logico limpio en un runtime ya cargado; reinicia estado AdvancedDrop, no electrodos fisicos, asi que llama primero `emergency_stop(deactivate_electrodes=true)` si el hardware debe apagarse.
 
 #### Contexto y linaje de las gotas
 
-Cada gota puede guardar un `name` corto, normalmente de una sola palabra, y una `description` representativa de una sola frase. Son contexto persistente para el operador y agentes posteriores: leelos con `droplets_summary()` o `execution_scene()` y escribelos con `create_droplet`, `add_droplets` o `set_droplet_metadata`. Las gotas derivadas reciben `parent_ids` automaticamente para seguir su procedencia. Los nombres y descripciones no se heredan a las hijas. `delete_droplet` inactiva el registro en vez de borrarlo, conservando metadatos y linaje para el historial y la auditoria.
+Cada gota puede guardar un `name` corto, normalmente de una sola palabra, y una `description` representativa de una sola frase. Son contexto persistente para el operador y agentes posteriores: lee una con `droplet_info(droplet_id=...)`, un grupo con `droplets_summary(droplet_ids=[...])` o las activas con `droplets_summary(active_only=true)`. El resumen sin filtros incluye todo el historial y puede ser grande. El estado compacto incluye IDs activos, pero limita los detalles de las gotas. Las gotas de AdvancedDrop no estan en `system.state`: `read_state(path="droplets...")` y `state_summary(path="droplets...")` no las encuentran. Escribe el texto con `create_droplet`, `add_droplets` o `set_droplet_metadata`. Las gotas derivadas reciben `parent_ids` automaticamente; nombres y descripciones no se heredan. `delete_droplet` inactiva el registro en vez de borrarlo, conservando metadatos y linaje.
 
 ### Primitivas De Planificacion
 

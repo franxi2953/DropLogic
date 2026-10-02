@@ -25,7 +25,7 @@ State inspection:
 - Useful small paths: `temperature`, `temperature.current`, `xy_stage.position`, `xy_stage.position.Y`, `light_settings`, `microscope_settings`, `camera_settings`, `electrode_matrix.voltage`, `calibration`.
 - Use `set_matrix_voltage(values=[...])` to change matrix voltage profiles; pass 9 channel values for DMLite/BoxMini profiles.
 - Numeric path parts index list-like values: `electrode_matrix.matrix.42` reads row 42; `electrode_matrix.matrix.42.99` reads one electrode.
-- Do not call `read_state(path="advanced_drop")` or `state_summary(path="advanced_drop")`; AdvancedDrop is not in `system.state`. Use droplet, plan, executor, and planning-job tools.
+- AdvancedDrop droplets are not in `system.state`: `read_state(path="droplets...")` and `state_summary(path="droplets...")` fail even when droplets exist. Use `droplet_info(droplet_id=...)` for one active or historical record, or `droplets_summary(droplet_ids=[...])` for a small set. `droplets_summary(active_only=true)` selects active records but may still be large. The unfiltered summary includes all history; `execution_status_summary()` shows only a bounded subset plus active IDs. Do not call `read_state(path="advanced_drop")` or `state_summary(path="advanced_drop")` either.
 - Avoid `read_state()` with no path unless the user explicitly needs full raw state.
 - State reads are cached snapshots. For fresh measurements, call the relevant tool or module method first, such as `module_call(module="temperature", method="get_temperature")`.
 

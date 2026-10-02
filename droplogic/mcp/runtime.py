@@ -4680,9 +4680,47 @@ class DropLogicMCPRuntime:
                 "executor": self._compact_executor_status(executor_status),
             }
 
-    def droplets_summary(self) -> Dict[str, Any]:
+    def droplets_summary(
+        self,
+        droplet_ids: Optional[List[int]] = None,
+        active_only: bool = False,
+    ) -> Dict[str, Any]:
+        """Read registry records without expanding unrelated droplet history."""
+        requested_ids = None
+        if droplet_ids is not None:
+            if not isinstance(droplet_ids, list) or any(
+                isinstance(value, bool) or not isinstance(value, int) for value in droplet_ids
+            ):
+                raise DropLogicMCPError("droplet_ids must be a list of integer IDs")
+            requested_ids = set(droplet_ids)
         advanced_drop = self.require_advanced_drop()
-        return self.to_jsonable(advanced_drop.droplets.get_droplets_summary())
+        with self._lock:
+            summary = self.to_jsonable(advanced_drop.droplets.get_droplets_summary())
+        if requested_ids is None and not active_only:
+            return summary
+        entries = summary.get("droplets") or []
+        selected = [
+            entry for entry in entries
+            if (requested_ids is None or entry.get("id") in requested_ids)
+            and (not active_only or entry.get("active"))
+        ]
+        summary["droplets"] = selected
+        summary["returned_count"] = len(selected)
+        if requested_ids is not None:
+            summary["missing_droplet_ids"] = sorted(
+                requested_ids - {entry.get("id") for entry in entries}
+            )
+        return summary
+
+    def droplet_info(self, droplet_id: int) -> Dict[str, Any]:
+        """Read one active or historical droplet by its ID."""
+        if isinstance(droplet_id, bool) or not isinstance(droplet_id, int):
+            raise DropLogicMCPError("droplet_id must be an integer")
+        summary = self.droplets_summary(droplet_ids=[droplet_id])
+        entries = summary["droplets"]
+        if not entries:
+            raise DropLogicMCPError(f"Droplet {droplet_id} not found")
+        return entries[0]
 
     def _plan_advanced_drop_primitive(
         self,
