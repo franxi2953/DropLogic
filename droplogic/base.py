@@ -476,8 +476,13 @@ class DropSystem(ABC):
             previous_value=previous_value,
         )
         self._enqueue_hardware_command(cmd)
+        enqueued_at = time.time()
 
-        return {'success': True, 'key': path, 'actual_value': copy.deepcopy(state_value), 'changed': True}
+        return {
+            'success': True, 'key': path, 'actual_value': copy.deepcopy(state_value),
+            'changed': True, 'queued_at': cmd.timestamp, 'enqueued_at': enqueued_at,
+            'priority': priority.name,
+        }
 
     def _enqueue_hardware_command(self, cmd: HardwareCommand) -> None:
         """Enqueue a hardware command. Child classes may override to coalesce UI work."""

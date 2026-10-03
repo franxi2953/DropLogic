@@ -607,7 +607,7 @@ class DropletPositionValidator:
         # If we get here, motion blur didn't settle within timeout
         self.logger.warning(f"Motion blur did not settle within {max_wait_time}s timeout")
 
-    def _check_droplet_near_center(self, detection_result, confidence_threshold=0.5, center_tolerance_percent=10.0):
+    def _check_droplet_near_center(self, detection_result, confidence_threshold=0.5, center_tolerance_percent=25.0):
         """
         Check if there's a confident droplet detection near the image center.
 

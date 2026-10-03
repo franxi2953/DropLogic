@@ -171,7 +171,13 @@ def _mix_split_recombine(active_droplets: List[Droplet], target_droplet: Droplet
                     split_steps = [(0, 2), (2, 0)]  # Vertical then horizontal split
                 updated_droplets, split_plan = isometric_split(
                     adjusted_droplets, np.zeros((128, 128), dtype=np.int32),  # Matrix not used for planning here
-                    current_droplet_id, split_steps, simultaneous=True, logger=logger
+                    current_droplet_id, split_steps, simultaneous=True,
+                    new_droplet_id=max(
+                        [int(d.id) for d in adjusted_droplets]
+                        + [int(did) for did in plan.droplet_trajectories],
+                        default=0,
+                    ) + 1,
+                    logger=logger
                 )
 
                 # Extend plan with split frames (forward sequence)

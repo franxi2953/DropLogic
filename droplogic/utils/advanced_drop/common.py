@@ -50,6 +50,17 @@ class Droplet:
         super().__setattr__(name, value)
         
     def __post_init__(self):
+        self.name = normalize_droplet_text(self.name, "name", DROPLET_NAME_MAX_LENGTH)
+        self.description = normalize_droplet_text(
+            self.description, "description", DROPLET_DESCRIPTION_MAX_LENGTH
+        )
+        if not isinstance(self.parent_ids, (list, tuple)):
+            raise ValueError("parent_ids must be a list of droplet IDs")
+        if any(isinstance(parent_id, bool) for parent_id in self.parent_ids):
+            raise ValueError("parent_ids must contain integer droplet IDs")
+        self.parent_ids = list(dict.fromkeys(int(parent_id) for parent_id in self.parent_ids))
+        if self.id in self.parent_ids:
+            raise ValueError("A droplet cannot be its own parent")
         self._initialized = True
 
 class DropletList(list):
@@ -93,7 +104,7 @@ class DropletList(list):
                 frames=[new_frame],
                 frame_count=1,
                 droplet_trajectories={droplet_id: [droplet.origin_corner]},
-                active_droplets_per_frame=[last_active + [droplet_id]],
+                active_droplets_per_frame=[list(last_active) + [droplet_id]],
                 events=[],
                 planning_success=True,
                 conflicts_resolved=[],
@@ -109,7 +120,7 @@ class DropletList(list):
         return droplet
 
     def delete_droplet(self, droplet_id: int, persist_electrodes: bool = False) -> bool:
-        """Delete a droplet by ID.
+        """Inactivate a droplet by ID while retaining its history and metadata.
 
         If a plan exists, append a metadata/cleanup frame. When
         persist_electrodes is False, the deleted droplet footprint is cleared
@@ -348,6 +359,8 @@ class DropletList(list):
                 active_ids = set(plan.active_droplets_per_frame[-1] or [])
             except Exception:
                 active_ids = set()
+        else:
+            active_ids = {droplet.id for droplet in self if getattr(droplet, "active", True)}
         summary = {
             'total_droplets': len(self),
             'active_droplet_ids': sorted(active_ids),

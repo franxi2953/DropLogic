@@ -1864,10 +1864,16 @@ class DeleteDropletRegressionTests(unittest.TestCase):
 
     def test_delete_droplet_clears_electrodes_when_not_persisting(self):
         droplets, parent = self.make_delete_case()
+        droplets.get_droplet(1).name = "DNA input"
 
         self.assertTrue(droplets.delete_droplet(1, persist_electrodes=False))
 
         self.assertEqual([2], parent.plan.active_droplets_per_frame[-1])
+        self.assertEqual([1, 2], [droplet.id for droplet in droplets])
+        self.assertFalse(droplets.get_droplet(1).active)
+        self.assertEqual("DNA input", droplets.get_droplet(1).name)
+        self.assertEqual([2], [droplet.id for droplet in droplets.active_droplets()])
+        self.assertFalse(droplets.delete_droplet(1))
         for row, col in get_droplet_positions(make_droplet(1, (10, 10)), (10, 10)):
             self.assertEqual(parent.plan.frames[-1][row, col], 0)
         for row, col in get_droplet_positions(make_droplet(2, (20, 20)), (20, 20)):
@@ -1881,6 +1887,67 @@ class DeleteDropletRegressionTests(unittest.TestCase):
         self.assertEqual([2], parent.plan.active_droplets_per_frame[-1])
         for row, col in get_droplet_positions(make_droplet(1, (10, 10)), (10, 10)):
             self.assertEqual(parent.plan.frames[-1][row, col], 1)
+
+    def test_recreate_inactive_id_reuses_record_and_metadata(self):
+        droplets, parent = self.make_delete_case()
+        original = droplets.get_droplet(1)
+        original.name = "Template"
+        original.description = "DNA in TE"
+        self.assertTrue(droplets.delete_droplet(1))
+
+        def extend_plan(existing, new, **kwargs):
+            existing.frames.extend(new.frames)
+            existing.active_droplets_per_frame.extend(new.active_droplets_per_frame)
+            existing.frame_count = len(existing.frames)
+            return existing
+
+        parent.extend_plan = extend_plan
+        recreated = droplets.create_droplet(1, (12, 12), (12, 12), width=2, height=2)
+        self.assertIs(recreated, original)
+        self.assertTrue(recreated.active)
+        self.assertEqual("Template", recreated.name)
+        self.assertEqual("DNA in TE", recreated.description)
+        self.assertEqual([1, 2], [droplet.id for droplet in droplets])
+        self.assertEqual({1, 2}, set(parent.plan.active_droplets_per_frame[-1]))
+        with self.assertRaises(ValueError):
+            droplets.create_droplet(1, (12, 12), (12, 12), width=2, height=2)
+
+    def test_metadata_validation_is_atomic(self):
+        droplets, _ = self.make_delete_case()
+        droplets.set_droplet_metadata(1, name="Input", description="DNA in TE")
+        with self.assertRaises(ValueError):
+            droplets.set_droplet_metadata(1, name="Changed", description="x" * 241)
+        self.assertEqual("Input", droplets.get_droplet(1).name)
+        self.assertEqual("DNA in TE", droplets.get_droplet(1).description)
+
+    def test_transient_product_keeps_parent_without_display_text(self):
+        droplets, _ = self.make_delete_case()
+        droplets.get_droplet(1).name = "Input"
+        plan = SimpleNamespace(
+            active_droplets_per_frame=[[1], [1, 3], [1]],
+            droplet_trajectories={3: [(11, 11), (12, 12), (12, 12)]},
+        )
+        droplets.record_transient_products(plan, parent_ids=[1])
+        product = droplets.get_droplet(3)
+        self.assertIsNotNone(product)
+        self.assertFalse(product.active)
+        self.assertEqual([1], product.parent_ids)
+        self.assertEqual("", product.name)
+        self.assertEqual("", product.description)
+
+    def test_checkpoint_roundtrip_keeps_inactive_metadata(self):
+        from droplogic.utils.advanced_drop.checkpoint import droplet_from_data, droplet_to_data
+
+        droplets, _ = self.make_delete_case()
+        droplet = droplets.get_droplet(1)
+        droplet.name = "Input"
+        droplet.description = "DNA in TE"
+        droplets.delete_droplet(1)
+        restored = droplet_from_data(droplet_to_data(droplet))
+        self.assertFalse(restored.active)
+        self.assertEqual("Input", restored.name)
+        self.assertEqual("DNA in TE", restored.description)
+        self.assertEqual([], restored.parent_ids)
 
 
 class AdvancedDropPlanEditingRegressionTests(unittest.TestCase):

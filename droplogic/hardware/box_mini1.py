@@ -208,9 +208,9 @@ class BOXMini(DropSystem):
 
     def _determine_command_priority(self, path: str) -> Priority:
         """Prioritize motion-sensitive commands above slower UI/state updates."""
-        if path.startswith("xy_stage.continuous_movement."):
-            return Priority.HIGH
-        if path.startswith("xy_stage.position") or path.startswith("electrode_matrix."):
+        if path.startswith("xy_stage.position") or path.startswith("xy_stage.continuous_movement."):
+            return Priority.CRITICAL
+        if path.startswith("electrode_matrix."):
             return Priority.HIGH
         if path.startswith("front_panel."):
             return Priority.LOW

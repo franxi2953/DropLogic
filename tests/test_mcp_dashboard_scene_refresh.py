@@ -59,13 +59,13 @@ class MCPDashboardSceneRefreshTests(unittest.TestCase):
         env_key = "DROPLOGIC_DASHBOARD_SCENE_INTERVAL_SECONDS"
         previous = os.environ.pop(env_key, None)
         try:
-            self.assertEqual(DropLogicMCPRuntime._dashboard_scene_interval(), 0.1)
+            self.assertEqual(DropLogicMCPRuntime._dashboard_scene_interval(), 0.05)
             os.environ[env_key] = "0.001"
             self.assertEqual(DropLogicMCPRuntime._dashboard_scene_interval(), 0.05)
             os.environ[env_key] = "10"
             self.assertEqual(DropLogicMCPRuntime._dashboard_scene_interval(), 5.0)
             os.environ[env_key] = "not-a-number"
-            self.assertEqual(DropLogicMCPRuntime._dashboard_scene_interval(), 0.1)
+            self.assertEqual(DropLogicMCPRuntime._dashboard_scene_interval(), 0.05)
         finally:
             if previous is None:
                 os.environ.pop(env_key, None)

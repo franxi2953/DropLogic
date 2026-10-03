@@ -51,6 +51,10 @@ class XYStageModule:
         """Retrieve the current position of the specified axis."""
         return self.stage.get_position(axis)
 
+    def get_live_position(self, axis):
+        """Retrieve an axis only when it was freshly read from the controller."""
+        return self.stage.get_live_position(axis)
+
     def get_raw_position(self, axis):
         """Retrieve the current hardware/raw position of the specified axis."""
         return self.stage.get_raw_position(axis)

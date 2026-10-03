@@ -111,13 +111,19 @@ Usa estas tools para definir y editar el conjunto logico de gotas:
 | `clear_droplet_state` | Limpia gotas logicas y frames de plan, y opcionalmente reinicia el cursor del executor |
 | `create_droplet` | Crea una gota |
 | `add_droplets` | Crea varias gotas |
-| `delete_droplet` | Elimina una gota de la lista logica |
+| `delete_droplet` | Inactiva una gota y conserva sus metadatos y linaje |
+| `set_droplet_metadata` | Escribe o limpia el nombre corto y la descripcion de una gota |
 | `update_droplet_target` | Cambia el objetivo antes de planificar |
 | `update_droplet_targets` | Cambia varios objetivos antes de planificar |
 | `update_droplet_position` | Corrige la posicion logica actual |
-| `droplets_summary` | Inspecciona todas las gotas |
+| `droplets_summary` | Devuelve IDs y recuentos compactos por defecto; usa `droplet_ids=[...]` para registros detallados con posicion top-left y forma relativa, `detail="full"` para todos o `active_only` para filtrar |
+| `droplet_info` | Inspecciona una gota activa o historica por ID |
 
 `update_droplet_target` y `update_droplet_targets` validan el layout final de gotas activas antes de mutar objetivos. Si el resultado contiene `target_validation.ok=false`, los objetivos no cambiaron; inspecciona `blocking_issues`, `warnings` y `suggested_targets` antes de llamar `plan_move`. Usa `clear_droplet_state(reset_executor=true)` al empezar un protocolo logico limpio en un runtime ya cargado; reinicia estado AdvancedDrop, no electrodos fisicos, asi que llama primero `emergency_stop(deactivate_electrodes=true)` si el hardware debe apagarse.
+
+#### Contexto y linaje de las gotas
+
+Cada gota puede guardar un `name` corto, normalmente de una sola palabra, y una `description` representativa de una sola frase. Son contexto persistente para el operador y agentes posteriores: `droplets_summary()` devuelve IDs y recuentos compactos con una indicacion `agent_hint` para consultar detalles; lee los IDs activos exactos con `droplets_summary(detail="ids", active_only=true)`, una gota con `droplet_info(droplet_id=...)` o un grupo con `droplets_summary(droplet_ids=[...])`. Los registros detallados incluyen `current_position` (tambien `top_left_corner`), `target_position` y la `shape` relativa necesarios para planificar. Pide `detail="full"` solo si necesitas todos los registros historicos. El estado compacto incluye IDs activos, pero limita los detalles de las gotas. Las gotas de AdvancedDrop no estan en `system.state`: `read_state(path="droplets...")` y `state_summary(path="droplets...")` no las encuentran. Escribe el texto con `create_droplet`, `add_droplets` o `set_droplet_metadata`. Las gotas derivadas reciben `parent_ids` automaticamente; nombres y descripciones no se heredan. `delete_droplet` inactiva el registro en vez de borrarlo, conservando metadatos y linaje.
 
 ### Primitivas De Planificacion
 

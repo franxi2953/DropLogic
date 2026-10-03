@@ -81,3 +81,31 @@ def test_runtime_calls_are_serialized_across_threads() -> None:
 
     assert all(not thread.is_alive() for thread in threads)
     assert state["max_active"] == 1
+
+
+def test_queued_stage_move_skips_front_panel_lifecycle() -> None:
+    class Runtime:
+        def __init__(self):
+            self.hooks = []
+
+        def on_tool_start(self, name):
+            self.hooks.append(("start", name))
+
+        def on_tool_success(self, name):
+            self.hooks.append(("success", name))
+
+        def move_stage(self, **kwargs):
+            return kwargs
+
+    runtime = Runtime()
+    result = server._runtime_call(
+        runtime.move_stage,
+        wait_for_queue=False,
+        wait_for_completion=False,
+        _skip_lifecycle_hooks=True,
+    )
+    assert result["wait_for_queue"] is False
+    assert result["wait_for_completion"] is False
+    assert result["runtime_timing"]["lock_wait_ms"] >= 0
+    assert result["runtime_timing"]["call_ms"] >= 0
+    assert runtime.hooks == []
