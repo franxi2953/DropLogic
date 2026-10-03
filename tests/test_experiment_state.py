@@ -115,6 +115,20 @@ class ExperimentStateTests(unittest.TestCase):
         new.restore_latest_experiment()
         new.system.update_state.assert_any_call("electrode_matrix.voltage", profile)
 
+    def test_real_matrix_restore_keeps_v3_and_v4_off(self):
+        previous = self.populated()
+        previous.system_name = "boxmini"
+        profile = [60] + [55] * 8
+        previous.system.electrode_matrix = SimpleNamespace(matrix=SimpleNamespace(initialized_voltages=profile))
+        self.assertTrue(previous._experiment_state.flush())
+
+        new = self.instance()
+        new.system_name = "boxmini"
+        new.restore_latest_experiment()
+        new.system.update_state.assert_any_call(
+            "electrode_matrix.voltage", [60, 55, 0, 0, 55, 55, 55, 55, 55]
+        )
+
     def test_failed_command_preserves_saved_state_and_does_not_claim_restore(self):
         old = self.populated()
         original = Path(old._experiment_state.path).read_bytes()

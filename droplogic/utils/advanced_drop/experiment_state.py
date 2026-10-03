@@ -201,6 +201,9 @@ def apply_saved_hardware(runtime, payload):
         command("light_settings.light_on", False)
     voltage = payload.get("matrix_voltage")
     if voltage is not None:
+        if runtime.system_name in {"boxmini", "dmlite"}:
+            from droplogic.hardware.modules.electrode_matrix.voltage_profiles import with_v3_v4_off
+            voltage = with_v3_v4_off(voltage)
         command("electrode_matrix.voltage", voltage)
     command("electrode_matrix.matrix", matrix_from_data(payload["matrix"]))
     target = (settings.get("temperature") or {}).get("target")
