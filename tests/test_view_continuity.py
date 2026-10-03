@@ -5,6 +5,22 @@ from test_runtime_checkpoint import runtime
 
 
 class ViewContinuityTests(TestCase):
+    def test_source_switch_without_overlay_value_preserves_operator_preference(self):
+        r = runtime()
+        streamer = SimpleNamespace(
+            electrode_overlay=False,
+            coordinates=False,
+            set_device=Mock(),
+        )
+        r.system.microscope = object()
+        r._get_visualizer_instance = Mock(return_value=streamer)
+        r.visualizer_status = Mock(return_value={"streamer": {"electrode_overlay": False}})
+
+        result = r.set_streamer_source(source="microscope", electrode_overlay=None)
+
+        self.assertTrue(result["ok"])
+        self.assertFalse(streamer.electrode_overlay)
+
     def test_camera_configuration_preserves_disabled_overlay(self):
         r = runtime()
         streamer = SimpleNamespace(electrode_overlay=False, coordinates=False, set_device=Mock(),

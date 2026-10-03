@@ -3315,7 +3315,16 @@ class DropLogicMCPRuntime:
             pass
 
         if electrode_overlay is None:
-            electrode_overlay = source_name == "microscope"
+            # A source switch without an explicit overlay value must preserve
+            # the operator's current preference.  Treating None as
+            # "microscope means enabled" silently re-enabled the electrode
+            # overlay after the dashboard had disabled it.
+            current_overlay = getattr(streamer, "electrode_overlay", None)
+            electrode_overlay = (
+                bool(current_overlay)
+                if isinstance(current_overlay, bool)
+                else source_name == "microscope"
+            )
         if hasattr(streamer, "electrode_overlay"):
             streamer.electrode_overlay = bool(electrode_overlay)
         if coordinates is not None and hasattr(streamer, "coordinates"):
