@@ -5,7 +5,7 @@ This module provides shared functionality for multi-droplet path planning,
 collision detection, and vital space management on Digital Microfluidics (DMF) chips.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional, Any, Dict, List, Tuple, Set
 import numpy as np
 from ..hardware_utils import electrode_to_stage
@@ -174,8 +174,7 @@ class DropletList(list):
         return False
 
     def update_droplet_shape(self, droplet_id: int, origin, shape):
-        """Append a stationary footprint contraction for an existing droplet."""
-        self._invalidate_verification()
+        """Reshape a stationary droplet while keeping its central electrodes on."""
         matches = [droplet for droplet in self if int(droplet.id) == int(droplet_id)]
         if len(matches) != 1:
             raise ValueError(f"Expected one droplet with ID {droplet_id}; found {len(matches)}")
@@ -195,40 +194,78 @@ class DropletList(list):
             raise ValueError("Origin must have two coordinates and shape must contain cells")
         old_cells = get_droplet_positions(droplet, droplet.origin_corner)
         new_cells = {(origin[0] + row, origin[1] + col) for row, col in shape}
-        if not new_cells.issubset(old_cells):
-            raise ValueError("Shape updates may only contract the current footprint")
+        if not _footprint_connected(new_cells):
+            raise ValueError("The new droplet footprint must be connected")
+        center_row = sum(row for row, _ in old_cells)
+        center_col = sum(col for _, col in old_cells)
+        center_count = len(old_cells)
+        center_distance = min(
+            (row * center_count - center_row) ** 2 + (col * center_count - center_col) ** 2
+            for row, col in old_cells
+        )
+        center_cells = {
+            (row, col) for row, col in old_cells
+            if (row * center_count - center_row) ** 2 + (col * center_count - center_col) ** 2
+            == center_distance
+        }
+        retained_center = center_cells & new_cells
+        if not retained_center:
+            raise ValueError("The new footprint must keep the central electrodes energized")
         height, width = plan.frames[-1].shape[:2]
         if any(row < 0 or col < 0 or row >= height or col >= width for row, col in old_cells | new_cells):
             raise ValueError("Droplet footprint is outside the electrode matrix")
         if any(plan.frames[-1][row, col] != 1 for row, col in old_cells):
             raise ValueError("The last plan frame does not match the registered footprint")
 
-        trajectory_updates = [
-            (trajectory, origin if int(key) == int(droplet_id) else trajectory[-1])
-            for key, trajectory in plan.droplet_trajectories.items()
-            if trajectory
+        added_cells = new_cells - old_cells
+        if any(plan.frames[-1][row, col] != 0 for row, col in added_cells):
+            raise ValueError("New footprint touches occupied or forbidden electrodes")
+
+        active_others = [
+            other for other in self
+            if other is not droplet and int(other.id) in active_ids
         ]
+        transition_cells = old_cells | new_cells
+        for cells in (transition_cells, new_cells):
+            if not _footprint_connected(cells):
+                raise ValueError("The reshape transition must keep the droplet footprint connected")
+            candidate = replace(
+                droplet,
+                shape={(row - origin[0], col - origin[1]) for row, col in cells},
+                origin_corner=origin,
+                target_corner=origin,
+            )
+            blocking_ids = [
+                int(other.id) for other in active_others
+                if check_vital_space_conflict(candidate, origin, other, other.origin_corner)
+            ]
+            if blocking_ids:
+                raise ValueError(f"New footprint conflicts with droplets {blocking_ids}")
 
-        occupied_by_others = set()
-        for other in self:
-            if other is not droplet and int(other.id) in active_ids:
-                occupied_by_others.update(get_droplet_positions(other, other.origin_corner))
-        frame = plan.frames[-1].copy()
-        for row, col in old_cells - new_cells - occupied_by_others:
-            frame[row, col] = 0
-
-        plan.frames.append(frame)
-        plan.active_droplets_per_frame.append(list(plan.active_droplets_per_frame[-1]))
-        for trajectory, position in trajectory_updates:
-            trajectory.append(position)
+        self._invalidate_verification()
+        frame_shapes = [new_cells]
+        if added_cells and old_cells - new_cells:
+            frame_shapes.insert(0, transition_cells)
+        for cells in frame_shapes:
+            frame = plan.frames[-1].copy()
+            for row, col in old_cells - cells:
+                frame[row, col] = 0
+            for row, col in cells:
+                frame[row, col] = 1
+            plan.frames.append(frame)
+            plan.active_droplets_per_frame.append(list(plan.active_droplets_per_frame[-1]))
+            for key, trajectory in plan.droplet_trajectories.items():
+                if trajectory:
+                    trajectory.append(origin if int(key) == int(droplet_id) else trajectory[-1])
         droplet.shape = shape
         droplet.electrode_count = len(new_cells)
         droplet.origin_corner = origin
         droplet.target_corner = origin
         plan.frame_count = len(plan.frames)
-        tag_frame_span(plan, plan.frame_count - 1, 1, next_event_id(plan), "shape_update", {
+        tag_frame_span(plan, plan.frame_count - len(frame_shapes), len(frame_shapes), next_event_id(plan), "shape_update", {
             "droplet_id": int(droplet_id), "old_shape_size": len(old_cells),
             "new_shape_size": len(new_cells), "origin": origin,
+            "central_electrodes_retained": sorted(retained_center),
         })
         return droplet
 
@@ -575,6 +612,24 @@ def get_droplet_positions(droplet: Droplet, corner: Tuple[int, int]) -> Set[Tupl
         raise ValueError("corner cannot be None")
     x, y = corner
     return {(x + dx, y + dy) for dx, dy in droplet.shape}
+
+
+def _footprint_connected(cells: Set[Tuple[int, int]]) -> bool:
+    if not cells:
+        return False
+    visited = set()
+    pending = [next(iter(cells))]
+    while pending:
+        row, col = pending.pop()
+        if (row, col) in visited:
+            continue
+        visited.add((row, col))
+        pending.extend(
+            neighbor for neighbor in ((row - 1, col), (row + 1, col),
+                                      (row, col - 1), (row, col + 1))
+            if neighbor in cells and neighbor not in visited
+        )
+    return visited == cells
 
 def get_droplet_vital_area(droplet: Droplet, corner: Tuple[int, int]) -> Set[Tuple[int, int]]:
     """Get all electrode positions within vital space of droplet."""

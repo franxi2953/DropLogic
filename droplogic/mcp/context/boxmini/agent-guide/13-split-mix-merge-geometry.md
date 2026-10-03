@@ -5,6 +5,7 @@ State integrity:
 - `plan_activation_frame` holds exactly the droplets already active in the latest frame. Its `event_data`, including `event_data.droplet_ids`, is metadata; it cannot select or reactivate inactive droplets.
 - Split, mix, and merge must preserve every unrelated active droplet in every generated frame. If a primitive unexpectedly omits one, treat the plan as corrupt. Do not try to restore it with `plan_activation_frame`.
 - Never delete and recreate an executed liquid-bearing product merely to repair geometry. Move or reshape it through supported primitives; delete only when the operator explicitly abandons that liquid or no safe alternative exists.
+- For an already executed, stationary droplet, `update_droplet_shape(droplet_id, origin, width, height)` or `shape=[[row,col],...]` can contract, expand, or rearrange its footprint. Keep at least one old central electrode in the new footprint. The tool checks the full transition against matrix bounds, forbidden electrodes, and other droplets' vital space; a rearrangement may append a union frame before the final shape. Inspect and execute the appended frame(s) before another operation. This changes electrode coverage, not the physical liquid volume.
 
 Isometric split:
 - `plan_isometric_split` requires a rectangular footprint that can be recursively bisected into two equal coherent rectangles along every requested axis.

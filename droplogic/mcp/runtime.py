@@ -4521,7 +4521,7 @@ class DropLogicMCPRuntime:
         height: Optional[int] = None,
         shape: Optional[Iterable[Iterable[int]]] = None,
     ) -> Dict[str, Any]:
-        """Append a footprint contraction after all earlier frames execute."""
+        """Append a center-anchored footprint reshape after earlier frames execute."""
         advanced_drop = self.require_advanced_drop()
         origin_tuple = self._pair(origin, "origin")
         if shape is None:

@@ -26,7 +26,7 @@ State inspection:
 - Use `set_matrix_voltage(values=[...])` to change matrix voltage profiles; pass 9 channel values for DMLite/BoxMini profiles.
 - Numeric path parts index list-like values: `electrode_matrix.matrix.42` reads row 42; `electrode_matrix.matrix.42.99` reads one electrode.
 - Do not call `read_state(path="advanced_drop")`, `read_state(path="droplets.*")`, or `state_summary(path="advanced_drop")`; AdvancedDrop is not in `system.state`. Use `execution_status_summary()` for active IDs and frame boundaries, `execution_scene(include_droplet_cells=true)` for footprint geometry, and `droplets_summary()` for registered objects.
-- `create_droplet` requires a new ID. To contract a stationary droplet's logical footprint, use `update_droplet_shape` only after all prior frames execute or are trimmed; it appends a new frame. Check `state_views.registered.duplicate_ids` before planning. Do not delete and recreate a physical droplet to adjust its shape.
+- `create_droplet` requires a new ID. To reshape a stationary droplet, use `update_droplet_shape` only after all prior frames execute or are trimmed. It keeps the central electrodes energized, checks the transition for collisions and forbidden cells, and appends one or two frames. Execute those frames before further planning. Check `state_views.registered.duplicate_ids` before planning. Do not delete and recreate a physical droplet to adjust its shape.
 - Avoid `read_state()` with no path unless the user explicitly needs full raw state.
 - State reads are cached snapshots. For fresh measurements, call the relevant tool or module method first, such as `module_call(module="temperature", method="get_temperature")`.
 

@@ -897,7 +897,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         height: Optional[int] = None,
         shape: Optional[List[List[int]]] = None,
     ) -> Dict[str, Any]:
-        """Contract one stationary droplet footprint after pending frames complete."""
+        """Reshape a stationary droplet after pending frames complete. Keep its central electrodes on; the transition is checked for collisions and forbidden cells."""
         return _runtime_call(
             runtime.update_droplet_shape,
             droplet_id=droplet_id,
