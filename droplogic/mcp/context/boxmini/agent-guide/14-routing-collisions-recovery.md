@@ -1,6 +1,11 @@
 ## Routing, Collisions, And Recovery
 Use this guide for target validation, SIPP failures, swaps, crossings, blockers, parking moves, and recovery after a product-forming segment.
 
+Distance and workspace policy:
+- Keep targets and routes away from cartridge borders whenever possible, while respecting injection, waste, and explicit edge operations. Use inward parking with enough room for the entire droplet footprint, vital space, and turns.
+- Minimize travelled distance globally and per droplet. Prefer the closest legal target and reuse the current workspace when it satisfies the protocol; avoid needless out-and-back moves or rearrangements for visual symmetry.
+- A stable merged or mixed droplet with more than one and fewer than twenty electrodes is often easier to route as one body. Prefer moving that large product directly over routing multiple small droplets and mixing them later when the protocol permits.
+
 Target and batch discipline:
 - `plan_move` plans every active droplet whose target differs from its current position, not only droplets named in the latest update. Before each batch, reset non-batch targets to their current positions or include those droplets deliberately.
 - `update_droplet_target(s)` validates the proposed final layout and current-space reservations before mutating targets. If `target_validation.ok=false`, do not call `plan_move`; use `suggested_targets` when present or choose explicit parking/intermediate targets.

@@ -1,4 +1,8 @@
 ## Droplets, Reservoirs, And Injection
+
+Cartridge loading and routing:
+- The current BoxMini cartridge has four manual injection regions, all at column 127: rows 22-26, 48-53, 73-77, and 99-105. These are edge loading regions, not normal working positions. After injection, move the reservoir inward before extraction or routing and keep the full footprint and vital space away from the border.
+- Plan the shortest safe route from each injection region to the nearest suitable interior workspace. Preserve droplets that are already in good interior positions; do not send them across the cartridge simply to align a layout.
 Droplet tools:
 - A requested fresh BoxMini start with deactivated electrodes should use `load_system(system="boxmini", reset_matrix=true)` or `restart_system(system="boxmini", reset_matrix=true)`, according to whether a system is already loaded. Do not follow a successful clean initialization with `clear_droplet_state` or `emergency_stop`.
 - Use `clear_droplet_state(reset_executor=true)` only to discard a known logical droplet/plan state while intentionally keeping the current loaded runtime. It does not deactivate physical electrodes. Use `emergency_stop` only for an explicit emergency or an MCP-directed fault response, not as a routine deactivation tool.

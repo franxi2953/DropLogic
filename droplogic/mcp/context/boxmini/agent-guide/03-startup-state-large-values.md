@@ -18,14 +18,15 @@ Experiment continuity:
 
 State inspection:
 - Trust the latest tool result inside the same action sequence. Do not refresh status after every tool call unless the next decision depends on fresh state that was not already returned.
-- Prefer one compact snapshot: use `execution_status_summary()` for runtime, executor, plan, droplets, matrix, planning-job, and execution-wait state. Use `execution_scene()` when you need visualizer geometry, current-frame droplet bboxes, paths, or action-path rendering.
+- Prefer one compact snapshot: use `execution_status_summary()` for runtime, executor, plan, droplets, matrix, planning-job, and execution-wait state. Read `state_views.executed`, `state_views.planned`, and `state_views.registered` separately: the last applied frame is execution evidence, the plan tail is future intent, and registered droplets are logical objects. Never infer that a planned frame has run. Use `execution_scene()` when you need visualizer geometry, current-frame droplet bboxes, paths, or action-path rendering.
 - Use targeted status reads only when you need a specific missing field: `execution_wait_status(wait_seconds=...)` while a background execution wait is running, `planning_job_status()` while a background planning job is running, `matrix_summary()` for exact matrix ranges, or a module method for fresh hardware telemetry.
 - Fresh status is required before the first hardware action, after a background wait/job reports completion, after errors or timeouts, before declaring the goal complete, and whenever the user or physical hardware may have changed state externally.
 - Use `state_summary()` for broad inspection and `read_state(path="...")` for exact small values.
 - Useful small paths: `temperature`, `temperature.current`, `xy_stage.position`, `xy_stage.position.Y`, `light_settings`, `microscope_settings`, `camera_settings`, `electrode_matrix.voltage`, `calibration`.
 - Use `set_matrix_voltage(values=[...])` to change matrix voltage profiles; pass 9 channel values for DMLite/BoxMini profiles.
 - Numeric path parts index list-like values: `electrode_matrix.matrix.42` reads row 42; `electrode_matrix.matrix.42.99` reads one electrode.
-- Do not call `read_state(path="advanced_drop")` or `state_summary(path="advanced_drop")`; AdvancedDrop is not in `system.state`. Use droplet, plan, executor, and planning-job tools.
+- Do not call `read_state(path="advanced_drop")`, `read_state(path="droplets.*")`, or `state_summary(path="advanced_drop")`; AdvancedDrop is not in `system.state`. Use `execution_status_summary()` for active IDs and frame boundaries, `execution_scene(include_droplet_cells=true)` for footprint geometry, and `droplets_summary()` for registered objects.
+- `create_droplet` requires a new ID. To contract a stationary droplet's logical footprint, use `update_droplet_shape` only after all prior frames execute or are trimmed; it appends a new frame. Check `state_views.registered.duplicate_ids` before planning. Do not delete and recreate a physical droplet to adjust its shape.
 - Avoid `read_state()` with no path unless the user explicitly needs full raw state.
 - State reads are cached snapshots. For fresh measurements, call the relevant tool or module method first, such as `module_call(module="temperature", method="get_temperature")`.
 

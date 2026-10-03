@@ -23,6 +23,11 @@ class Droplet:
     priority: int = 0                # Lower values are planned first by the current SIPP planner
     vital_space: int = 1             # Minimum distance other droplets must maintain
     electrode_count: int = 0         # Total number of electrodes (for merged droplets with overlapping positions)
+    name: Optional[str] = None       # Short operator-facing label
+    description: Optional[str] = None  # One-sentence operator-facing description
+    parent: Optional[int] = None     # Immediate parent ID, when this is a derived droplet
+    parent_ids: List[int] = field(default_factory=list)  # All immediate source IDs for merges
+    verified: Optional[bool] = None  # True=seen, False=not seen, None=not checked
 
     def __setattr__(self, name, value):
         # We only warn when overwriting an existing initialized value
@@ -55,8 +60,16 @@ class DropletList(list):
         self.system = system
         self.parent = parent  # Reference to parent AdvancedDrop
 
+    def _invalidate_verification(self) -> None:
+        invalidate = getattr(self.parent, "invalidate_droplet_verification", None)
+        if callable(invalidate):
+            invalidate()
+
     def create_droplet(self, droplet_id, origin, target, **kwargs):
         """Create and add a droplet to the list."""
+        self._invalidate_verification()
+        if any(int(existing.id) == int(droplet_id) for existing in self):
+            raise ValueError(f"Droplet ID {droplet_id} already exists")
         droplet = create_droplet(droplet_id, origin, target, **kwargs)
         self.append(droplet)
 
@@ -103,6 +116,7 @@ class DropletList(list):
         from that new frame; when True, the electrical state is preserved while
         the logical droplet is removed from the active set.
         """
+        self._invalidate_verification()
         for i, droplet in enumerate(self):
             if droplet.id == droplet_id:
                 self.pop(i)
@@ -112,6 +126,65 @@ class DropletList(list):
                 return True
         self.system.logger.warning(f"Droplet {droplet_id} not found")
         return False
+
+    def update_droplet_shape(self, droplet_id: int, origin, shape):
+        """Append a stationary footprint contraction for an existing droplet."""
+        self._invalidate_verification()
+        matches = [droplet for droplet in self if int(droplet.id) == int(droplet_id)]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one droplet with ID {droplet_id}; found {len(matches)}")
+        droplet = matches[0]
+        plan = getattr(self.parent, "plan", None)
+        if plan is None or not plan.frames or not plan.active_droplets_per_frame:
+            raise ValueError("A current plan with active droplets is required")
+        active_ids = {int(value) for value in plan.active_droplets_per_frame[-1]}
+        if int(droplet_id) not in active_ids:
+            raise ValueError(f"Droplet {droplet_id} is not active in the last plan frame")
+        if droplet.origin_corner != droplet.target_corner:
+            raise ValueError("Move the droplet to its target before changing its shape")
+
+        origin = tuple(int(value) for value in origin)
+        shape = {tuple(int(value) for value in cell) for cell in shape}
+        if len(origin) != 2 or not shape or any(len(cell) != 2 for cell in shape):
+            raise ValueError("Origin must have two coordinates and shape must contain cells")
+        old_cells = get_droplet_positions(droplet, droplet.origin_corner)
+        new_cells = {(origin[0] + row, origin[1] + col) for row, col in shape}
+        if not new_cells.issubset(old_cells):
+            raise ValueError("Shape updates may only contract the current footprint")
+        height, width = plan.frames[-1].shape[:2]
+        if any(row < 0 or col < 0 or row >= height or col >= width for row, col in old_cells | new_cells):
+            raise ValueError("Droplet footprint is outside the electrode matrix")
+        if any(plan.frames[-1][row, col] != 1 for row, col in old_cells):
+            raise ValueError("The last plan frame does not match the registered footprint")
+
+        trajectory_updates = [
+            (trajectory, origin if int(key) == int(droplet_id) else trajectory[-1])
+            for key, trajectory in plan.droplet_trajectories.items()
+            if trajectory
+        ]
+
+        occupied_by_others = set()
+        for other in self:
+            if other is not droplet and int(other.id) in active_ids:
+                occupied_by_others.update(get_droplet_positions(other, other.origin_corner))
+        frame = plan.frames[-1].copy()
+        for row, col in old_cells - new_cells - occupied_by_others:
+            frame[row, col] = 0
+
+        plan.frames.append(frame)
+        plan.active_droplets_per_frame.append(list(plan.active_droplets_per_frame[-1]))
+        for trajectory, position in trajectory_updates:
+            trajectory.append(position)
+        droplet.shape = shape
+        droplet.electrode_count = len(new_cells)
+        droplet.origin_corner = origin
+        droplet.target_corner = origin
+        plan.frame_count = len(plan.frames)
+        tag_frame_span(plan, plan.frame_count - 1, 1, next_event_id(plan), "shape_update", {
+            "droplet_id": int(droplet_id), "old_shape_size": len(old_cells),
+            "new_shape_size": len(new_cells), "origin": origin,
+        })
+        return droplet
 
     def _append_delete_frame(self, droplet: Droplet, persist_electrodes: bool = False) -> None:
         plan = getattr(self.parent, "plan", None)
@@ -193,6 +266,7 @@ class DropletList(list):
 
     def update_droplet_target(self, droplet_id: int, new_target) -> bool:
         """Update the target position of a droplet."""
+        self._invalidate_verification()
         for droplet in self:
             if droplet.id == droplet_id:
                 droplet.target_corner = new_target
@@ -204,6 +278,7 @@ class DropletList(list):
 
     def update_droplet_position(self, droplet_id: int, new_position) -> bool:
         """Update the current position of a droplet."""
+        self._invalidate_verification()
         for droplet in self:
             if droplet.id == droplet_id:
                 droplet.origin_corner = new_position
@@ -229,7 +304,12 @@ class DropletList(list):
                     'target_position': droplet.target_corner,
                     'shape': droplet.shape,
                     'priority': droplet.priority,
-                    'vital_space': droplet.vital_space
+                    'vital_space': droplet.vital_space,
+                    'name': getattr(droplet, 'name', None),
+                    'description': getattr(droplet, 'description', None),
+                    'parent': getattr(droplet, 'parent', None),
+                    'parent_ids': list(getattr(droplet, 'parent_ids', []) or []),
+                    'verified': getattr(droplet, 'verified', None),
                 }
             return None
 
@@ -246,7 +326,11 @@ class DropletList(list):
                     width=droplet_data.get('width'),
                     height=droplet_data.get('height'),
                     priority=droplet_data.get('priority', 0),
-                    vital_space=droplet_data.get('vital_space', 1)
+                    vital_space=droplet_data.get('vital_space', 1),
+                    name=droplet_data.get('name'),
+                    description=droplet_data.get('description'),
+                    parent=droplet_data.get('parent'),
+                    parent_ids=droplet_data.get('parent_ids'),
                 )
                 created_droplets.append(droplet)
             except Exception as e:
@@ -267,6 +351,8 @@ class DropletList(list):
         summary = {
             'total_droplets': len(self),
             'active_droplet_ids': sorted(active_ids),
+            'active_source': 'last_planned_frame' if plan is not None and plan.frames else 'no_plan_frame',
+            'planned_frame_index': len(plan.frames) - 1 if plan is not None and plan.frames else None,
             'droplets': [],
             'has_plan': self.parent.plan is not None
         }
@@ -276,11 +362,18 @@ class DropletList(list):
                 'id': droplet.id,
                 'active': droplet.id in active_ids,
                 'current_position': droplet.origin_corner,
+                'registered_position': droplet.origin_corner,
                 'target_position': droplet.target_corner,
                 'at_target': droplet.origin_corner == droplet.target_corner,
                 'priority': droplet.priority,
                 'shape_size': len(droplet.shape),
-                'vital_space': droplet.vital_space
+                'shape': sorted([list(cell) for cell in droplet.shape]),
+                'vital_space': droplet.vital_space,
+                'name': getattr(droplet, 'name', None),
+                'description': getattr(droplet, 'description', None),
+                'parent': getattr(droplet, 'parent', None),
+                'parent_ids': list(getattr(droplet, 'parent_ids', []) or []),
+                'verified': getattr(droplet, 'verified', None),
             }
             summary['droplets'].append(droplet_info)
 
@@ -337,8 +430,11 @@ def backfill_initial_event(plan: DropletPlan, event_type="init"):
         tag_frame_span(plan, 0, len(plan.frames), eid, event_type=event_type, data={})
 
 def create_droplet(droplet_id: int, origin: Tuple[int, int], target: Tuple[int, int],
-                  shape: Optional[Set[Tuple[int, int]]] = None, width: Optional[int] = None, 
-                  height: Optional[int] = None, priority: int = 0, vital_space: int = 1) -> Droplet:
+                  shape: Optional[Set[Tuple[int, int]]] = None, width: Optional[int] = None,
+                  height: Optional[int] = None, priority: int = 0, vital_space: int = 1,
+                  name: Optional[str] = None, description: Optional[str] = None,
+                  parent: Optional[int] = None, parent_ids: Optional[List[int]] = None,
+                  verified: Optional[bool] = None) -> Droplet:
     """
     Create a droplet with flexible shape specification.
     
@@ -384,7 +480,12 @@ def create_droplet(droplet_id: int, origin: Tuple[int, int], target: Tuple[int, 
         target_corner=target,
         priority=priority,
         vital_space=vital_space,
-        electrode_count=len(droplet_shape)
+        electrode_count=len(droplet_shape),
+        name=name,
+        description=description,
+        parent=parent,
+        parent_ids=list(parent_ids or ([parent] if parent is not None else [])),
+        verified=verified,
     )
 
 def get_droplet_positions(droplet: Droplet, corner: Tuple[int, int]) -> Set[Tuple[int, int]]:

@@ -1262,7 +1262,11 @@ class PlanExecutor:
 
     def _execute_frame(self, frame_idx: int):
         """Execute a single frame."""
-        
+
+        invalidate = getattr(self.advanced_drop, 'invalidate_droplet_verification', None)
+        if callable(invalidate):
+            invalidate()
+
         frame_started_at = time.time()
         self.last_frame_index = frame_idx
         self.last_frame_started_at = frame_started_at
@@ -1771,16 +1775,27 @@ class PlanExecutor:
             if event_frame == frame_idx:
                 if event_type == 'create_droplet':
                     # Add droplet to the list
+                    invalidate = getattr(self.advanced_drop, 'invalidate_droplet_verification', None)
+                    if callable(invalidate):
+                        invalidate()
                     self.advanced_drop.droplets.append(data)
                     logger.debug(f"Created droplet {data.id} at frame {frame_idx}")
                 elif event_type == 'remove_droplet':
                     # Remove droplet from the list
                     droplet_id = data
-                    self.advanced_drop.droplets = [d for d in self.advanced_drop.droplets if d.id != droplet_id]
+                    invalidate = getattr(self.advanced_drop, 'invalidate_droplet_verification', None)
+                    if callable(invalidate):
+                        invalidate()
+                    self.advanced_drop.droplets[:] = [
+                        d for d in self.advanced_drop.droplets if d.id != droplet_id
+                    ]
                     logger.debug(f"Removed droplet {droplet_id} at frame {frame_idx}")
                 elif event_type == 'update_droplet_position':
                     # Update droplet position
                     droplet_id, new_position = data
+                    invalidate = getattr(self.advanced_drop, 'invalidate_droplet_verification', None)
+                    if callable(invalidate):
+                        invalidate()
                     for droplet in self.advanced_drop.droplets:
                         if droplet.id == droplet_id:
                             droplet.origin_corner = new_position

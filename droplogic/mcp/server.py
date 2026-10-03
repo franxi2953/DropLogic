@@ -291,6 +291,21 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         )
 
     @mcp.tool()
+    def restore_latest_experiment() -> Dict[str, Any]:
+        """Restore the saved plan, droplets and executor cursor into the live runtime."""
+        return _runtime_call(runtime.restore_latest_experiment)
+
+    @mcp.tool()
+    def save_runtime_checkpoint(output_path: str) -> Dict[str, Any]:
+        """Save a versioned plan/droplet/executor checkpoint after pausing execution."""
+        return _runtime_call(runtime.save_runtime_checkpoint, output_path)
+
+    @mcp.tool()
+    def restore_runtime_checkpoint(input_path: str, restore_hardware: bool = True) -> Dict[str, Any]:
+        """Restore a versioned plan/droplet/executor checkpoint into the live runtime."""
+        return _runtime_call(runtime.restore_runtime_checkpoint, input_path, restore_hardware=restore_hardware)
+
+    @mcp.tool()
     def runtime_status(detail: str = "compact") -> Dict[str, Any]:
         """Return lightweight runtime status; compact detail includes hardware queue totals."""
         return _runtime_call(runtime.status, detail=detail)
@@ -816,8 +831,16 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         shape: Optional[List[List[int]]] = None,
         priority: int = 0,
         vital_space: int = 1,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
+        parent: Optional[int] = None,
+        parent_ids: Optional[List[int]] = None,
     ) -> Dict[str, Any]:
-        """Create one logical droplet. Use origin=[row,col]; target defaults to origin."""
+        """Create one logical droplet with optional name, description, and parent metadata.
+
+        Use origin=[row,col]; target defaults to origin. New droplets start with
+        verified=null; verification is written only by verify_droplets.
+        """
         return _runtime_call(
             runtime.create_droplet,
             droplet_id=droplet_id,
@@ -828,6 +851,42 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             shape=shape,
             priority=priority,
             vital_space=vital_space,
+            name=name,
+            description=description,
+            parent=parent,
+            parent_ids=parent_ids,
+        )
+
+    @mcp.tool()
+    def update_droplet_metadata(
+        droplet_id: int,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Set a short indicative name and one-sentence description after creation."""
+        return _runtime_call(
+            runtime.update_droplet_metadata,
+            droplet_id=droplet_id,
+            name=name,
+            description=description,
+        )
+
+    @mcp.tool()
+    def update_droplet_shape(
+        droplet_id: int,
+        origin: List[int],
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        shape: Optional[List[List[int]]] = None,
+    ) -> Dict[str, Any]:
+        """Contract one stationary droplet footprint after pending frames complete."""
+        return _runtime_call(
+            runtime.update_droplet_shape,
+            droplet_id=droplet_id,
+            origin=origin,
+            width=width,
+            height=height,
+            shape=shape,
         )
 
     @mcp.tool()
@@ -883,9 +942,9 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         return _runtime_call(runtime.trim_plan_tail, keep_frames)
 
     @mcp.tool()
-    def droplets_summary() -> Dict[str, Any]:
-        """Return all droplets and their current targets."""
-        return _runtime_call(runtime.droplets_summary)
+    def droplets_summary(droplet_ids: Optional[List[int]] = None) -> Dict[str, Any]:
+        """Return droplet state; pass IDs to expand only selected records and descriptions."""
+        return _runtime_call(runtime.droplets_summary, droplet_ids=droplet_ids)
 
     @mcp.tool()
     def plan_activation_frame(
@@ -1105,7 +1164,9 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         Pass save_frames_path to save one brightfield debug image per checked
         droplet; failed checks without saved frames should be treated as
         inconclusive during real BoxMini operation. Relative save_frames_path
-        values are saved under the managed DropLogic capture directory.
+        values are saved under the managed DropLogic capture directory. The
+        returned ``droplets`` summary contains the persisted ``verified`` value
+        for each checked droplet and its recorded parent(s).
         """
         return _runtime_call(
             runtime.verify_droplets,

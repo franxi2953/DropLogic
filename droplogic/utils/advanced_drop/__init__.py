@@ -464,6 +464,7 @@ class AdvancedDrop:
         Returns:
             A dict with trim metadata plus the updated plan and executor status.
         """
+        self.invalidate_droplet_verification()
         keep_frames = int(keep_frames)
         if keep_frames < 1:
             raise ValueError("keep_frames must be at least 1.")
@@ -765,6 +766,7 @@ class AdvancedDrop:
 
     def move(self, mode="sipp", remove_duplicate_frames: bool = False, merge_on_failure: bool = True, **kwargs):
         """Plan coordinated movement for current droplets using the specified mode."""
+        self.invalidate_droplet_verification()
         if not self.droplets:
             raise ValueError("No droplets defined. Use create_droplet() first.")
 
@@ -1187,6 +1189,7 @@ class AdvancedDrop:
             ValueError: If reservoir droplet not found, invalid parameters, or final position overlaps reservoir
             NotImplementedError: If extraction protocol not yet implemented
         """
+        self.invalidate_droplet_verification()
         # Capture original IDs before updating
         original_ids = {d.id for d in self.droplets}
         event_id = kwargs.pop("event_id", None)
@@ -1273,7 +1276,12 @@ class AdvancedDrop:
         self.droplets.clear()
         self.droplets.extend(updated_droplets)
 
-       
+        for droplet in self.droplets:
+            if droplet.id in new_ids:
+                droplet.parent = int(reservoir_droplet_id)
+                droplet.parent_ids = [int(reservoir_droplet_id)]
+
+
         self.system.logger.info(f"Extraction completed: created droplets {new_ids}")
 
         return new_ids
@@ -1315,6 +1323,8 @@ class AdvancedDrop:
             # Step 2: Split each of those 2 into 2 more (1 electrode each), move (0,3) and (0,-3)
         """
 
+        self.invalidate_droplet_verification()
+
         # Capture original IDs before updating
         original_ids = {d.id for d in self.droplets}
         active_droplet_ids = None
@@ -1349,6 +1359,10 @@ class AdvancedDrop:
 
         # Return IDs of newly created subdroplets
         new_ids = [d.id for d in updated_droplets if d.id not in original_ids]
+        for droplet in self.droplets:
+            if droplet.id in new_ids:
+                droplet.parent = int(droplet_id)
+                droplet.parent_ids = [int(droplet_id)]
 
         self.system.logger.info(f"Isometric split completed: created subdroplets {new_ids}")
         return new_ids
@@ -1376,6 +1390,8 @@ class AdvancedDrop:
         Raises:
             ValueError: If droplet not found or invalid parameters
         """
+
+        self.invalidate_droplet_verification()
 
         # Capture original IDs before updating
         original_ids = {d.id for d in self.droplets}
@@ -1406,13 +1422,17 @@ class AdvancedDrop:
 
         # Return IDs of newly created droplets
         new_ids = [d.id for d in updated_droplets if d.id not in original_ids]
+        for droplet in self.droplets:
+            if droplet.id in new_ids:
+                droplet.parent = int(droplet_id)
+                droplet.parent_ids = [int(droplet_id)]
 
         self.system.logger.info(f"Mixing completed: {cycles} cycles, created droplets {new_ids}")
         return new_ids
 
     # ===== MERGING GROUP (Depends on basic planning) =====
 
-    def merge(self, droplet_ids: Union[int, List[int]], target: Union[int, Tuple[int, int]], 
+    def merge(self, droplet_ids: Union[int, List[int]], target: Union[int, Tuple[int, int]],
               forced_width: Optional[int] = None, forced_height: Optional[int] = None,
               hold_final_position: bool = False, event_id: Optional[str] = None, remove_duplicate_frames: bool = False):
         """
@@ -1437,6 +1457,8 @@ class AdvancedDrop:
         See also:
             validate_merge_target_layout() for pure preflight diagnostics.
         """
+
+        self.invalidate_droplet_verification()
 
         if isinstance(droplet_ids, int):
             droplet_ids = [droplet_ids]
@@ -1599,11 +1621,55 @@ class AdvancedDrop:
         # Replace internal droplet list with the updated one (preserve type).
         self.droplets.clear()
         self.droplets.extend(updated_droplets)
+        source_ids = [int(item) for item in droplet_ids]
+        if isinstance(target, int) and int(target) not in source_ids:
+            source_ids.append(int(target))
+        merged_droplet = self.droplets.get_droplet(int(merged_id))
+        if merged_droplet is not None:
+            merged_droplet.parent = source_ids[0] if source_ids else None
+            merged_droplet.parent_ids = source_ids
 
         self.system.logger.debug(f"Merge completed: merged droplets {droplet_ids} into droplet {merged_id}")
         return merged_id
 
     # ===== VALIDATION GROUP (Independent - uses computer vision) =====
+
+    def invalidate_droplet_verification(self) -> None:
+        """Clear visual verification after any logical/planning mutation."""
+        for droplet in list(getattr(self, "droplets", []) or []):
+            # Set the attribute even on droplets restored from older pickles.
+            droplet.verified = None
+
+    def _apply_droplet_verification(self, validation_results) -> None:
+        """Persist verification for checked droplets and their recorded parents."""
+        if not isinstance(validation_results, dict):
+            return
+        by_id = {
+            int(getattr(droplet, "id")): droplet
+            for droplet in list(getattr(self, "droplets", []) or [])
+            if getattr(droplet, "id", None) is not None
+        }
+        for raw_id, raw_value in validation_results.items():
+            try:
+                droplet_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            verified = raw_value if isinstance(raw_value, bool) else None
+            droplet = by_id.get(droplet_id)
+            if droplet is None:
+                continue
+            droplet.verified = verified
+            parent_ids = set(getattr(droplet, "parent_ids", []) or [])
+            parent_id = getattr(droplet, "parent", None)
+            if parent_id is not None:
+                parent_ids.add(parent_id)
+            for parent in parent_ids:
+                try:
+                    parent_droplet = by_id.get(int(parent))
+                except (TypeError, ValueError):
+                    parent_droplet = None
+                if parent_droplet is not None:
+                    parent_droplet.verified = verified
 
     def verify_droplets(self, frame_idx, droplet_ids=None, save_frames_path=None, debug=False):
         """
@@ -1652,6 +1718,7 @@ class AdvancedDrop:
                     cv2.imwrite(frame_file, black_image)
                     frame_files[did] = frame_file
             
+            self._apply_droplet_verification(validation_results)
             return validation_results, frame_files
 
         if self.validator is None:
@@ -1659,7 +1726,15 @@ class AdvancedDrop:
 
         # The validator is bound to this AdvancedDrop instance's plan; call it directly.
         # validate_sipp_frame uses the parent advanced_drop.plan internally.
-        return self.validator.validate_sipp_frame(frame_idx=frame_idx, droplet_ids=droplet_ids, move_stage=True, save_frames_path=save_frames_path)
+        result = self.validator.validate_sipp_frame(
+            frame_idx=frame_idx,
+            droplet_ids=droplet_ids,
+            move_stage=True,
+            save_frames_path=save_frames_path,
+        )
+        validation_results = result[0] if isinstance(result, (tuple, list)) and result else result
+        self._apply_droplet_verification(validation_results)
+        return result
 
     def detect_condensates(self, frame: Optional[np.ndarray] = None,
                           crop_droplet: bool = True,
@@ -2019,6 +2094,7 @@ class AdvancedDrop:
             droplet_id: Id of the droplet
             correct_pos: The actual physical (row, col) position
         """
+        self.invalidate_droplet_verification()
         droplet = self.droplets.get_droplet(droplet_id)
         if not droplet:
             return
@@ -2121,6 +2197,7 @@ class AdvancedDrop:
 
     def clear(self):
         """Clear all droplets and reset plan to empty state."""
+        self.invalidate_droplet_verification()
         self.droplets = DropletList(self.system, self)  # Recreate DropletList
         # Reset plan to empty state instead of None
         self.plan = DropletPlan(
@@ -2170,6 +2247,7 @@ class AdvancedDrop:
         Returns:
             The event_id of the merged event if successful, None otherwise
         """
+        self.invalidate_droplet_verification()
         from .merge_events import merge_sequential_events as merge_func
         return merge_func(self, self.plan, event_id_1, event_id_2, self.droplets, self.system.logger, force=force)
 
@@ -2184,6 +2262,7 @@ class AdvancedDrop:
             event_type: Type of event for this frame (default: "push")
             event_data: Optional metadata dictionary for the event
         """
+        self.invalidate_droplet_verification()
         if self.plan is None:
             self.clear()
 

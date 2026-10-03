@@ -9,7 +9,7 @@ import pytest
 
 from droplogic.mcp.runtime import DropLogicMCPRuntime
 from droplogic.utils.advanced_drop import AdvancedDrop
-from droplogic.utils.advanced_drop.common import create_droplet
+from droplogic.utils.advanced_drop.common import DropletList, create_droplet
 from droplogic.utils.advanced_drop.feedback import DropletPositionValidator
 
 
@@ -68,7 +68,6 @@ def test_explicit_historical_frame_checks_those_coordinates(advanced):
     advanced.verify_droplets(frame_idx=0)
     assert advanced.last_verification_context["position_source"] == "explicit_frame"
     assert advanced.validator.validate_positions.call_args.args == ({7: (10, 10)},)
-
 
 @pytest.mark.parametrize("arguments, message", [
     ({"frame_idx": 2}, "has not been applied"),

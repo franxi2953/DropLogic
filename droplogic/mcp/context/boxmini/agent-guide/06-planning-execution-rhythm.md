@@ -3,6 +3,11 @@ When Dashboard orchestration tools are present, prefer `dashboard_wait_for_event
 
 Planning only changes logical state. Hardware moves only through `execute_segment_to_breakpoint`, `start_plan`, `resume_plan`, or explicit hardware calls.
 
+Routing objective:
+- Keep every droplet as far inward from cartridge edges as the operation permits. Edge-adjacent injection is a loading condition; relocate the reservoir or product inward before normal extraction and routing, with margin for its full footprint and vital space.
+- Minimize total distance travelled. Prefer nearby legal targets, preserve useful existing positions, and order segments to avoid sending a droplet away and back. Do not move a droplet merely to make the layout uniform.
+- If a merged or mixed droplet already occupies a stable footprint of more than one and fewer than twenty electrodes, prefer routing that larger product directly. Splitting into small droplets only to mix them later usually adds moves and failure opportunities.
+
 Default real-hardware rhythm:
 1. Pool compatible low-risk operations into one bounded physical segment when their intermediate outcomes do not affect later actions. Stop the plan at the next required observation or decision.
 2. Inspect the planning tool result: `ok`, `planning_success`, `move_validation`/`primitive_validation`, frame count, targets, and trajectory endpoints. These results already contain the authoritative plan summary. Do not call `plan_summary()` again unless the result omitted required plan evidence, is ambiguous, or the user explicitly requested plan inspection/debugging.
