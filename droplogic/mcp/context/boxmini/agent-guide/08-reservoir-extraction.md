@@ -1,6 +1,6 @@
 ## Reservoir Extraction
 Choose mode from user intent/liquid behavior:
-- `split_mode="1to2"` with `halo_size=2`: the default for normal extraction, including different sizes and precise products. Extract one suitably sized product per reservoir for a planned mixture, then merge the products. Avoid extracting many small droplets from one reservoir just to merge them into its contribution later.
+- `split_mode="1to2"` with `halo_size=2`: the default for normal extraction, including different sizes and precise products. Calculate the required contribution and pass `split_size` for one suitably sized product per reservoir for a planned mixture, then merge the products. Omit `split_size` only when a one-electrode product is truly intended. Avoid extracting many small droplets from one reservoir just to merge them into its contribution later.
 - `split_mode="linear"`: reserve for a genuinely large batch of independent, equal-size products when the sweep geometry fits safely. Treat its output as candidates until each droplet is physically verified. Three products alone are not a reason to prefer linear.
 - `split_mode="1to3"`: fallback for geometry/liquids that still defeat `1to2`, or explicit user request.
 
