@@ -62,11 +62,11 @@ def reservoir_extraction(
     droplets: List[Droplet],
     matrix: np.ndarray,
     reservoir_droplet_id: int,
-    split_mode: str,
+    split_mode: str = "1to2",
     steps: Optional[Tuple[int, int]] = None,
     split_size: Optional[Union[Tuple[int, int], Set[Tuple[int, int]]]] = None,
     new_droplet_id: Optional[int] = None,
-    halo_size: int = 0,
+    halo_size: int = 2,
     separation_steps: int = 3,
     logger=None,
     existing_plan: Optional[DropletPlan] = None,
@@ -639,6 +639,7 @@ def _split_1to2(
     )
     if not new_droplet_shape.issubset(reservoir_droplet.shape):
         raise ValueError("split_size must be a subset of the reservoir shape for 1to2 extraction")
+    _validate_1to2_exit_distance(reservoir_droplet, new_droplet_shape, steps, halo_size)
     updated_reservoir_shape = reservoir_droplet.shape - new_droplet_shape
     if not updated_reservoir_shape:
         raise ValueError("1to2 extraction must leave at least one electrode in the reservoir")
@@ -2195,6 +2196,42 @@ def _generate_extraction_frames(
             trajectory.append(final_position)
 
     return actual_new_droplet_id
+
+def _validate_1to2_exit_distance(
+    reservoir: Droplet,
+    product_shape: Set[Tuple[int, int]],
+    steps: Tuple[int, int],
+    halo_size: int,
+) -> None:
+    """Require clearance from the original reservoir before mutating it."""
+    reservoir_rows = [row for row, _ in reservoir.shape]
+    reservoir_cols = [col for _, col in reservoir.shape]
+    product_rows = [row for row, _ in product_shape]
+    product_cols = [col for _, col in product_shape]
+    row_step, col_step = steps
+    if abs(col_step) >= abs(row_step) and col_step:
+        gap = (min(product_cols) + col_step - max(reservoir_cols) - 1
+               if col_step > 0 else min(reservoir_cols) - max(product_cols) - col_step - 1)
+        axis = 1
+    elif row_step:
+        gap = (min(product_rows) + row_step - max(reservoir_rows) - 1
+               if row_step > 0 else min(reservoir_rows) - max(product_rows) - row_step - 1)
+        axis = 0
+    else:
+        raise ValueError("1to2 steps must move the product away from the reservoir")
+
+    required_gap = max(halo_size + 2, reservoir.vital_space + 2)
+    if gap >= required_gap:
+        return
+    suggested_steps = [row_step, col_step]
+    suggested_steps[axis] += (required_gap - gap) * (1 if steps[axis] > 0 else -1)
+    raise ValueError(
+        f"1to2 final product has only {gap} clear electrodes from the original "
+        f"reservoir; require at least {required_gap} for halo={halo_size} and "
+        f"vital_space={reservoir.vital_space}. Retry with steps={suggested_steps} "
+        "or move the reservoir inward if that destination does not fit."
+    )
+
 
 def _validate_1to2_inputs(
     steps: Tuple[int, int],

@@ -210,20 +210,21 @@ class IsometricSplitRegressionTests(unittest.TestCase):
 
         runtime.plan_reservoir_extraction(
             reservoir_droplet_id=1,
-            split_mode="1to2",
             steps=[0, 8],
-            split_size=[1, 3],
+            split_size=[2, 2],
         )
         runtime.plan_reservoir_extraction(
             reservoir_droplet_id=1,
             split_mode="1to2",
             steps=[0, 8],
-            split_size=[[0, 0], [0, 1], [0, 2]],
+            split_size=[[0, 0], [0, 1], [1, 0]],
             split_anchor="exact",
             split_offset=[1, 2],
         )
 
         self.assertEqual(calls[0][0], "reservoir_extraction")
+        self.assertEqual(calls[0][1]["split_mode"], "1to2")
+        self.assertEqual(calls[0][1]["halo_size"], 2)
         self.assertEqual(calls[0][1]["split_anchor"], "edge_center")
         self.assertEqual(calls[0][1]["split_offset"], [0, 0])
         self.assertEqual(calls[1][1]["split_anchor"], "exact")
@@ -234,9 +235,15 @@ class IsometricSplitRegressionTests(unittest.TestCase):
             calls[1][1],
         )
         self.assertEqual(normalized["steps"], (0, 8))
-        self.assertEqual(normalized["split_size"], {(0, 0), (0, 1), (0, 2)})
+        self.assertEqual(normalized["split_size"], {(0, 0), (0, 1), (1, 0)})
         self.assertEqual(normalized["split_anchor"], "exact")
         self.assertEqual(normalized["split_offset"], (1, 2))
+
+        with self.assertRaisesRegex(DropLogicMCPError, "compact footprint"):
+            runtime.plan_reservoir_extraction(
+                reservoir_droplet_id=1, steps=[0, 12], split_size=[1, 7],
+            )
+        self.assertEqual(len(calls), 2)
 
     def test_rejects_non_rectangular_source_before_mutation(self):
         source = make_droplet(8, (40, 40), build_merge_product_shape(8))
@@ -879,6 +886,27 @@ class OneToTwoExtractionRegressionTests(unittest.TestCase):
         self.assertEqual(extracted.shape, {(0, 0)})
         self.assertEqual(extracted.origin_corner, (42, 34))
 
+    def test_halo_two_requires_a_clear_exit_distance_and_suggests_steps(self):
+        reservoir_shape = {(row, col) for row in range(5) for col in range(5)}
+        reservoir = make_droplet(100, (40, 40), reservoir_shape, vital_space=1)
+        droplets = [reservoir]
+        plan = make_plan(droplets, active_ids=[100])
+
+        with self.assertRaisesRegex(ValueError, r"only 2 clear electrodes.*steps=\[0, -6\]"):
+            reservoir_extraction(
+                droplets, MATRIX, 100, "1to2", steps=(0, -4),
+                split_size=(2, 2), halo_size=2, existing_plan=plan,
+            )
+        self.assertEqual(len(droplets), 1)
+        self.assertEqual(reservoir.shape, reservoir_shape)
+        self.assertEqual(len(plan.frames), 1)
+
+        updated, _ = reservoir_extraction(
+            droplets, MATRIX, 100, "1to2", steps=(0, -6),
+            split_size=(2, 2), halo_size=2, existing_plan=plan,
+        )
+        self.assertEqual(len(updated), 2)
+
     def test_tuple_product_is_centered_on_each_extraction_edge(self):
         cases = [
             ((0, 8), (42, 52)),
@@ -1024,13 +1052,13 @@ class OneToTwoExtractionRegressionTests(unittest.TestCase):
         droplets = [reservoir]
         plan = make_plan(droplets, active_ids=[100])
 
-        updated, _ = reservoir_extraction(droplets, MATRIX, 100, "1to2", steps=(0, -4), existing_plan=plan)
+        updated, _ = reservoir_extraction(droplets, MATRIX, 100, "1to2", steps=(0, -5), existing_plan=plan)
 
         remaining = next(droplet for droplet in updated if droplet.id == 100)
         extracted = next(droplet for droplet in updated if droplet.id != 100)
         self.assertEqual(remaining.origin_corner, (50, 51))
         self.assertEqual(remaining.shape, {(0, 0)})
-        self.assertEqual(extracted.origin_corner, (50, 46))
+        self.assertEqual(extracted.origin_corner, (50, 45))
 
 
 class LinearExtractionRegressionTests(unittest.TestCase):

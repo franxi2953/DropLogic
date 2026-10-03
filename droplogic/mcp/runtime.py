@@ -5420,11 +5420,11 @@ class DropLogicMCPRuntime:
     def plan_reservoir_extraction(
         self,
         reservoir_droplet_id: int,
-        split_mode: str = "linear",
+        split_mode: str = "1to2",
         steps: Optional[Iterable[int]] = None,
         split_size: Optional[Any] = None,
         new_droplet_id: Optional[int] = None,
-        halo_size: int = 0,
+        halo_size: int = 2,
         separation_steps: int = 3,
         linear_drops_number: Optional[int] = None,
         linear_offset: Optional[int] = None,
@@ -5441,6 +5441,24 @@ class DropLogicMCPRuntime:
         **kwargs: Any,
     ) -> Dict[str, Any]:
         """Plan extraction from a reservoir; does not execute hardware."""
+        if str(split_mode).lower() == "1to2" and split_size is not None:
+            normalized_size = self._size_or_shape(split_size, "split_size")
+            if isinstance(normalized_size, tuple):
+                product_height, product_width = normalized_size
+            else:
+                if not normalized_size:
+                    raise DropLogicMCPError("split_size must contain product electrodes")
+                rows = [row for row, _ in normalized_size]
+                cols = [col for _, col in normalized_size]
+                product_height = max(rows) - min(rows) + 1
+                product_width = max(cols) - min(cols) + 1
+            if product_height < 1 or product_width < 1:
+                raise DropLogicMCPError("split_size dimensions must be positive")
+            if max(product_height, product_width) > 2 * min(product_height, product_width):
+                raise DropLogicMCPError(
+                    "1to2 products need a compact footprint. Avoid long strips such as 1x5 or 1x7; "
+                    "choose a near-square rectangle or compact explicit shape."
+                )
         arguments = {
             "reservoir_droplet_id": int(reservoir_droplet_id),
             "split_mode": split_mode,

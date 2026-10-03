@@ -1159,8 +1159,8 @@ class AdvancedDrop:
 
     # ===== SPLITTING GROUP (Depends on basic planning) =====
 
-    def reservoir_extraction(self, reservoir_droplet_id: int, split_mode: str, steps: Optional[Tuple[int, int]] = None,
-                            split_size: Optional[Union[Tuple[int, int], Set[Tuple[int, int]]]] = None, new_droplet_id: Optional[int] = None, halo_size: int = 0, separation_steps: int = 3,
+    def reservoir_extraction(self, reservoir_droplet_id: int, split_mode: str = "1to2", steps: Optional[Tuple[int, int]] = None,
+                            split_size: Optional[Union[Tuple[int, int], Set[Tuple[int, int]]]] = None, new_droplet_id: Optional[int] = None, halo_size: int = 2, separation_steps: int = 3,
                             # Optional linear sweep parameters (user can pass these directly instead of a LinearConfig)
                             linear_drops_number: Optional[int] = None,
                             linear_offset: Optional[int] = None,

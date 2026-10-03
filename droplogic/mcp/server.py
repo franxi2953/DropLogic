@@ -1027,13 +1027,13 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
     @mcp.tool()
     def plan_reservoir_extraction(
         reservoir_droplet_id: int,
-        split_mode: str = "linear",
+        split_mode: str = "1to2",
         steps: Optional[List[int]] = None,
         split_size: Optional[Any] = None,
         split_anchor: str = "edge_center",
         split_offset: Optional[List[int]] = None,
         new_droplet_id: Optional[int] = None,
-        halo_size: int = 0,
+        halo_size: int = 2,
         separation_steps: int = 3,
         linear_drops_number: Optional[int] = None,
         linear_offset: Optional[int] = None,
@@ -1047,7 +1047,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         background: bool = False,
         options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Plan extraction from a reservoir; does not execute hardware."""
+        """Plan extraction; default 1to2 with halo 2. Supply steps far enough to clear the reservoir. Use linear only for a large equal-size batch."""
         return _runtime_call(
             runtime.plan_reservoir_extraction,
             reservoir_droplet_id=reservoir_droplet_id,
