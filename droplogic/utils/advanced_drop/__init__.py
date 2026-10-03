@@ -1019,20 +1019,40 @@ class AdvancedDrop:
         # This was already done above, no need to repeat
 
         # ---------- combine events with ID remap & frame shift ----------
+        def _event_id(plan, frame_idx, data):
+            """Use the frame tag for legacy events with a textual event_id."""
+            raw = data.get("event_id") if isinstance(data, dict) else None
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                tags = getattr(plan, "event_id_per_frame", ()) or ()
+                if 0 <= frame_idx < len(tags):
+                    try:
+                        return int(tags[frame_idx])
+                    except (TypeError, ValueError):
+                        pass
+                return None
+
         def _max_eid(plan) -> int:
             m = 0
-            for _, _, data in plan.events:
-                if isinstance(data, dict):
-                    m = max(m, int(data.get("event_id", 0)))
+            for frame_idx, _, data in plan.events:
+                m = max(m, _event_id(plan, frame_idx, data) or 0)
+            for tag in getattr(plan, "event_id_per_frame", ()) or ():
+                try:
+                    m = max(m, int(tag))
+                except (TypeError, ValueError):
+                    pass
             return m
 
         existing_max_eid = _max_eid(existing_plan)
 
         # 2) build remap from new_plan's event_ids -> new unique ids
         new_ids_in_newplan = []
-        for _, _, data in new_plan.events:
+        for frame_idx, _, data in new_plan.events:
             if isinstance(data, dict) and "event_id" in data:
-                new_ids_in_newplan.append(int(data["event_id"]))
+                eid = _event_id(new_plan, frame_idx, data)
+                if eid is not None:
+                    new_ids_in_newplan.append(eid)
         new_ids_in_newplan = sorted(set(new_ids_in_newplan))
 
         remap = {}
@@ -1042,11 +1062,21 @@ class AdvancedDrop:
             next_id += 1
 
         # 3) combine event list, shifting frame indices and updating event_id and frame_span
-        combined_events = list(existing_plan.events)
+        combined_events = []
+        for frame_idx, etype, original in existing_plan.events:
+            data = dict(original) if isinstance(original, dict) else {}
+            eid = _event_id(existing_plan, frame_idx, data)
+            if eid is not None:
+                if "event_id" in data and str(data["event_id"]) != str(eid):
+                    data["external_event_id"] = data["event_id"]
+                data["event_id"] = eid
+            combined_events.append((frame_idx, etype, data))
         shift = existing_plan.frame_count
         for frame_idx, etype, data in new_plan.events:
             data = dict(data) if isinstance(data, dict) else {}
-            old_eid = int(data.get("event_id", 0))
+            old_eid = _event_id(new_plan, frame_idx, data)
+            if old_eid is not None and "event_id" in data and str(data["event_id"]) != str(old_eid):
+                data["external_event_id"] = data["event_id"]
             if old_eid in remap:
                 data["event_id"] = remap[old_eid]
             # shift stored frame_span if present
@@ -1112,7 +1142,10 @@ class AdvancedDrop:
             for i, eid in enumerate(new_plan.event_id_per_frame):
                 if eid is None:
                     continue
-                remapped = remap.get(int(eid), None)
+                try:
+                    remapped = remap.get(int(eid))
+                except (TypeError, ValueError):
+                    remapped = None
                 combined_plan.event_id_per_frame[shift + i] = remapped
         
         #for debug print events_id_per_frame of the combined plan
@@ -2329,7 +2362,12 @@ class AdvancedDrop:
 
         # Generate event ID and tag the frame
         eid = next_event_id(self.plan)
-        self.plan.events.append((len(self.plan.frames) - 1, event_type, event_data))
+        data = dict(event_data or {})
+        if "event_id" in data and str(data["event_id"]) != str(eid):
+            data["external_event_id"] = data.pop("event_id")
+        data["event_id"] = eid
+        data["frame_span"] = (len(self.plan.frames) - 1, len(self.plan.frames) - 1)
+        self.plan.events.append((len(self.plan.frames) - 1, event_type, data))
         self.plan.event_id_per_frame.append(eid)
         self.plan.planning_success = True
 

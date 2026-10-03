@@ -73,6 +73,36 @@ class RuntimeCheckpointTests(unittest.TestCase):
         executor.executor_thread.join(timeout=2)
         self.assertEqual(applied, [1, 2])
 
+    def test_nested_plan_sets_survive_checkpoint(self):
+        plan = self.runtime.system.advanced_drop.plan
+        plan.events = [(0, "move", {"event_id": 41, "blocked": {(2, 3), (1, 4)}})]
+        self.runtime.save_runtime_checkpoint(self.path)
+        saved = read_checkpoint(self.path)
+        self.assertEqual(saved["plan"]["events"][0][2]["blocked"], [[1, 4], [2, 3]])
+        self.assertEqual(saved["executor"]["last_applied_frame_plan"]["events"][0][2]["blocked"], [[1, 4], [2, 3]])
+
+    def test_push_frame_keeps_external_event_label_separate_from_numeric_id(self):
+        advanced = self.runtime.system.advanced_drop
+        advanced.push_frame(event_type="reconfigure", event_data={"event_id": "reconfigure_c2_compact_23"})
+        event = advanced.plan.events[-1]
+        self.assertIsInstance(event[2]["event_id"], int)
+        self.assertEqual(event[2]["external_event_id"], "reconfigure_c2_compact_23")
+        self.assertEqual(event[2]["event_id"], advanced.plan.event_id_per_frame[-1])
+
+    def test_extend_plan_accepts_legacy_textual_event_id(self):
+        advanced = self.runtime.system.advanced_drop
+        existing = advanced.plan
+        existing.events = [(0, "reconfigure", {"event_id": "reconfigure_c2_compact_23"})]
+        existing.event_id_per_frame = [7, 7, 7]
+        new = copy.deepcopy(existing)
+        new.events = [(0, "move", {"event_id": 2, "frame_span": (0, 2)})]
+        new.event_id_per_frame = [2, 2, 2]
+        combined = advanced.extend_plan(existing, new)
+        self.assertEqual(combined.events[0][2]["event_id"], 7)
+        self.assertEqual(combined.events[0][2]["external_event_id"], "reconfigure_c2_compact_23")
+        self.assertEqual(combined.events[-1][2]["event_id"], 8)
+        self.assertEqual(combined.event_id_per_frame[-3:], [8, 8, 8])
+
     def test_matrix_mismatch_does_not_modify_plan(self):
         self.runtime.save_runtime_checkpoint(self.path)
         new = runtime()

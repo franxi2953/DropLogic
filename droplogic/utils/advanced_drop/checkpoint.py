@@ -48,11 +48,24 @@ def droplet_from_data(data):
                      "target_corner": tuple(data["target_corner"])})
 
 
+def _json_plan_value(value):
+    """Encode plan metadata, including nested electrode sets, as JSON values."""
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, dict):
+        return {str(key): _json_plan_value(item) for key, item in value.items()}
+    if isinstance(value, (set, frozenset)):
+        return [_json_plan_value(item) for item in sorted(value, key=repr)]
+    if isinstance(value, (list, tuple)):
+        return [_json_plan_value(item) for item in value]
+    return value
+
+
 def plan_to_data(plan):
     if plan is None:
         return None
     result = {key: value for key, value in vars(plan).items() if key in DropletPlan.__dataclass_fields__}
-    return {**result, "frames": [matrix_to_data(frame) for frame in plan.frames],
+    return {**_json_plan_value(result), "frames": [matrix_to_data(frame) for frame in plan.frames],
             "next_event_id": getattr(plan, "_next_event_id", 1)}
 
 

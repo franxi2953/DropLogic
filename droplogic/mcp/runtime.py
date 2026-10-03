@@ -1619,6 +1619,11 @@ class DropLogicMCPRuntime:
             if name == "streamer":
                 compact[name]["stream"] = entry.get("stream")
                 compact[name]["frame_metrics"] = entry.get("frame_metrics")
+                for key in (
+                    "frame_shape", "electrode_width_px", "electrode_height_px",
+                    "electrode_spacing_x_px", "electrode_spacing_y_px",
+                ):
+                    compact[name][key] = entry.get(key)
         return compact
 
     def health_check(self, detail: str = "full") -> Dict[str, Any]:
