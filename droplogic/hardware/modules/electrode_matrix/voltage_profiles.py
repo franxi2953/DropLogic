@@ -1,4 +1,4 @@
-DEFAULT_INITIAL_VOLTAGE_PROFILE = (60, 55, 55, 55, 55, 55, 55, 55, 55)
+DEFAULT_INITIAL_VOLTAGE_PROFILE = (60, 55, 0, 0, 55, 55, 55, 55, 55)
 
 
 def default_initial_voltage_profile():
