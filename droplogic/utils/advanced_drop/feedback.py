@@ -13,6 +13,9 @@ from ..drop_vision import DropletDetector
 from .common import Droplet, DropletPlan, calculate_droplet_center
 from ..hardware_utils import electrode_to_stage
 import cv2
+from ...hardware.modules.electrode_matrix.voltage_profiles import (
+    enforce_voltage_profile, preset_voltage_values,
+)
 
 logger = setup_droplogic_logger('droplogic.advanced_drop.feedback')
 
@@ -36,8 +39,6 @@ class DropletPositionValidator:
     BRIGHTFIELD_STANDARD_SETTLE_SECONDS = 0.2
     BRIGHTFIELD_STANDARD_WARMUP_TIMEOUT_SECONDS = 3.0
     BRIGHTFIELD_STANDARD_WARMUP_FRAMES = 3
-    VERIFY_MATRIX_VOLTAGE = 40
-    VERIFY_MATRIX_SETTLE_SECONDS = 0.5
 
     def __init__(self,
                  system_context,
@@ -150,16 +151,20 @@ class DropletPositionValidator:
             from droplogic.output_paths import output_path
             save_frames_path = str(output_path("vision", save_frames_path))
         original_settings = self._snapshot_brightfield_standard_setup()
-        original_voltage = self._snapshot_matrix_voltage_profile()
+        matrix_module = getattr(self.system_context, "electrode_matrix", None)
         voltage_change_attempted = False
+        if matrix_module is not None:
+            refresh = getattr(self.system_context, "refresh_presets", None)
+            if callable(refresh):
+                refresh()
+            state = getattr(self.system_context, "state", {}) or {}
+            run_voltage = preset_voltage_values(state, "RunVoltage")
+            still_voltage = preset_voltage_values(state, "StillVoltage")
         try:
             self._ensure_brightfield_standard_setup()
-            if original_voltage is not None:
-                verification_voltage = list(original_voltage)
-                verification_voltage[:2] = [self.VERIFY_MATRIX_VOLTAGE] * 2
+            if matrix_module is not None:
                 voltage_change_attempted = True
-                self._set_matrix_voltage_profile(verification_voltage)
-                time.sleep(self.VERIFY_MATRIX_SETTLE_SECONDS)
+                self._apply_matrix_voltage_profile(still_voltage, "StillVoltage")
 
             for droplet_id in droplet_ids:
                 trajectory = plan.droplet_trajectories.get(droplet_id)
@@ -196,7 +201,7 @@ class DropletPositionValidator:
         finally:
             try:
                 if voltage_change_attempted:
-                    self._set_matrix_voltage_profile(original_voltage)
+                    self._apply_matrix_voltage_profile(run_voltage, "RunVoltage restoration")
             finally:
                 self._restore_brightfield_standard_setup(original_settings)
 
@@ -276,27 +281,22 @@ class DropletPositionValidator:
             "light_settings.light_on": light_settings.get("light_on"),
         }
 
-    def _snapshot_matrix_voltage_profile(self) -> Optional[List[int]]:
-        """Capture all channels so verification can restore the actual profile."""
+    def _read_matrix_voltage_profile(self) -> List[int]:
         module = getattr(self.system_context, "electrode_matrix", None)
-        if module is None:
-            return None
-        driver = getattr(module, "matrix", module)
-        values = None
         query = getattr(module, "_query_voltage", None)
-        if callable(query):
-            try:
-                values = query()
-            except Exception as exc:
-                self.logger.warning("Matrix voltage readback unavailable; using last commanded profile: %s", exc)
-        if values is None:
-            values = getattr(driver, "initialized_voltages", None)
-        if values is None:
-            matrix_state = (getattr(self.system_context, "state", {}) or {}).get("electrode_matrix", {}) or {}
-            values = matrix_state.get("initial_voltages")
-        if values is None or len(values) != 9:
-            raise RuntimeError("Cannot verify droplets without a complete matrix voltage profile to restore")
-        return [int(value) for value in values]
+        if not callable(query):
+            raise RuntimeError("Matrix voltage hardware readback is unavailable")
+        return list(query())
+
+    def _apply_matrix_voltage_profile(self, values: List[int], name: str) -> List[int]:
+        try:
+            return enforce_voltage_profile(
+                self._set_matrix_voltage_profile, self._read_matrix_voltage_profile,
+                values, name=name,
+            )
+        except Exception as exc:
+            self.logger.error("Droplet verification voltage alarm: %s", exc)
+            raise
 
     def _set_matrix_voltage_profile(self, values: List[int]) -> None:
         """Wait for the queued voltage command before capture or return."""

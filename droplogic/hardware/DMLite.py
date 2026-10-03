@@ -1,7 +1,7 @@
 from ..base import DropSystem, Priority
 from typing import Any
 from .modules.electrode_matrix import ElectrodeMatrixModule
-from .modules.electrode_matrix.voltage_profiles import resolve_initial_voltage_profile
+from .modules.electrode_matrix.voltage_profiles import enforce_voltage_profile, preset_voltage_values
 from ..utils.advanced_drop import AdvancedDrop
 from ..utils.visualizer import MatrixVisualizer
 import numpy as np
@@ -49,7 +49,7 @@ class DMLite(DropSystem):
             reset_matrix=reset_matrix,
         )
         version = electrode_config.get("version", "DMLite")
-        initial_voltages = resolve_initial_voltage_profile(electrode_config)
+        initial_voltages = preset_voltage_values(self.state, "RunVoltage")
 
         # Define lock for electrode matrix
         self._electrode_matrix_lock = threading.Lock()
@@ -76,7 +76,10 @@ class DMLite(DropSystem):
         self.logger.info("DMLite initialized successfully")
         
         # Initialize electrode matrix with config voltage profile.
-        self.electrode_matrix.set_voltage(initial_voltages)
+        enforce_voltage_profile(
+            self.electrode_matrix.set_voltage, self.electrode_matrix._query_voltage,
+            initial_voltages, name="RunVoltage",
+        )
         self.logger.info(f"Electrode matrix initialized with voltage profile: {initial_voltages}")
 
         # Initialize visualizers namespace

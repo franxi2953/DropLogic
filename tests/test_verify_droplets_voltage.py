@@ -1,32 +1,35 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
+from threading import RLock
+import json
 
 import pytest
 
+from droplogic.hardware.modules.electrode_matrix.voltage_profiles import enforce_voltage_profile
+from droplogic.base import DropSystem
 from droplogic.utils.advanced_drop.feedback import DropletPositionValidator
+
+RUN = [60, 55, 0, 0, 55, 55, 55, 55, 55]
+STILL = [40, 40, 0, 0, 55, 55, 55, 55, 55]
 
 
 @pytest.fixture
 def verification(monkeypatch):
     events = []
-    original = [60, 55, 0, 0, 55, 55, 55, 55, 55]
-    driver = SimpleNamespace(initialized_voltages=list(original))
-    module = SimpleNamespace(matrix=driver, _query_voltage=Mock(side_effect=RuntimeError("InquireVolt -2")))
-    plan = SimpleNamespace(droplet_trajectories={7: [(10, 11)]})
-    advanced = SimpleNamespace(plan=plan, droplets=[])
+    driver = SimpleNamespace(initialized_voltages=list(RUN))
+    module = SimpleNamespace(matrix=driver, _query_voltage=lambda: list(driver.initialized_voltages))
+    advanced = SimpleNamespace(plan=SimpleNamespace(droplet_trajectories={7: [(10, 11)]}), droplets=[])
 
     def update_state(path, values):
-        assert path == "electrode_matrix.voltage"
         events.append(("voltage", list(values)))
         driver.initialized_voltages = list(values)
         return True
 
     system = SimpleNamespace(
         electrode_matrix=module,
-        state={"electrode_matrix": {"initial_voltages": list(original)}},
-        advanced_drop=advanced,
-        update_state=update_state,
-        get_queue_status=lambda: {},
+        state={"presets": {"electrode_matrix": {
+            "RunVoltage": {"values": list(RUN)}, "StillVoltage": {"values": list(STILL)},
+        }}}, advanced_drop=advanced, update_state=update_state, get_queue_status=lambda: {},
     )
     validator = DropletPositionValidator.__new__(DropletPositionValidator)
     validator.system_context = system
@@ -36,44 +39,70 @@ def verification(monkeypatch):
     validator._snapshot_brightfield_standard_setup = Mock(return_value={})
     validator._ensure_brightfield_standard_setup = Mock()
     validator._restore_brightfield_standard_setup = Mock()
-    validator._check_droplet_at_position = Mock(side_effect=lambda *args: (events.append(("photo", args)), (True, None))[1])
-    monkeypatch.setattr("droplogic.utils.advanced_drop.feedback.time.sleep", lambda seconds: events.append(("sleep", seconds)))
-    return validator, events, original
+    validator._check_droplet_at_position = Mock(
+        side_effect=lambda *args: (events.append(("photo", args)), (True, None))[1]
+    )
+    monkeypatch.setattr("droplogic.hardware.modules.electrode_matrix.voltage_profiles.time.sleep", lambda seconds: events.append(("sleep", seconds)))
+    return validator, events, driver
 
 
-def test_verification_waits_at_40_volts_then_restores_all_channels(verification):
-    validator, events, original = verification
-
+def test_verification_applies_still_before_photo_and_restores_run(verification):
+    validator, events, driver = verification
     assert validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7]) == ({7: True}, {7: None})
-    assert events == [
-        ("voltage", [40, 40, 0, 0, 55, 55, 55, 55, 55]),
-        ("sleep", 0.5),
-        ("photo", (7, (10, 11), True, None)),
-        ("voltage", original),
-    ]
-    assert validator.system_context.electrode_matrix.matrix.initialized_voltages == original
+    assert events == [("voltage", STILL), ("sleep", 0.5), ("photo", (7, (10, 11), True, None)), ("voltage", RUN), ("sleep", 0.5)]
+    assert driver.initialized_voltages == RUN
 
 
-def test_verification_restores_voltage_when_camera_fails(verification):
-    validator, events, original = verification
+def test_verification_restores_run_after_camera_error(verification):
+    validator, events, driver = verification
     validator._check_droplet_at_position.side_effect = RuntimeError("camera failure")
-
     with pytest.raises(RuntimeError, match="camera failure"):
         validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
-    assert events[-1] == ("voltage", original)
-    assert validator.system_context.electrode_matrix.matrix.initialized_voltages == original
+    assert ("voltage", RUN) in events
+    assert driver.initialized_voltages == RUN
 
 
-def test_verification_does_not_take_photo_when_voltage_command_fails(verification, monkeypatch):
-    validator, events, original = verification
-    wait_for_queue = Mock(side_effect=[False, True])
-    monkeypatch.setattr("droplogic.utils.drop_vision.imaging_capture._wait_for_hardware_queue", wait_for_queue)
-
-    with pytest.raises(RuntimeError, match="voltage command failed or timed out"):
+def test_out_of_tolerance_prevents_photo_and_reports_alarm(verification):
+    validator, events, driver = verification
+    validator.system_context.electrode_matrix._query_voltage = lambda: [48, 48] + driver.initialized_voltages[2:]
+    with pytest.raises(RuntimeError, match="Voltage alarm"):
         validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
     validator._check_droplet_at_position.assert_not_called()
-    assert events == [
-        ("voltage", [40, 40, 0, 0, 55, 55, 55, 55, 55]),
-        ("voltage", original),
-    ]
-    assert wait_for_queue.call_count == 2
+    assert events.count(("voltage", STILL)) == 3
+
+
+def test_voltage_readback_retries(monkeypatch):
+    monkeypatch.setattr("droplogic.hardware.modules.electrode_matrix.voltage_profiles.time.sleep", lambda _: None)
+    command = Mock()
+    expected = list(STILL)
+    readback = Mock(side_effect=[[50, 50] + expected[2:], expected])
+    assert enforce_voltage_profile(command, readback, expected, name="StillVoltage", readback_timeout=0) == expected
+    assert command.call_count == 2
+
+
+def test_voltage_readback_accepts_three_volts(monkeypatch):
+    monkeypatch.setattr("droplogic.hardware.modules.electrode_matrix.voltage_profiles.time.sleep", lambda _: None)
+    command = Mock()
+    observed = [43, 37] + STILL[2:]
+    assert enforce_voltage_profile(command, lambda: observed, STILL, name="StillVoltage", readback_timeout=0) == observed
+    command.assert_called_once_with(STILL)
+
+
+def test_updated_preset_is_used_on_next_verification(verification):
+    validator, events, _ = verification
+    validator.system_context.state["presets"]["electrode_matrix"]["StillVoltage"]["values"][0] = 42
+    validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
+    assert events[0] == ("voltage", [42] + STILL[1:])
+
+
+def test_refresh_presets_loads_dashboard_edit_without_replacing_runtime_state(tmp_path):
+    path = tmp_path / "config.json"
+    system = SimpleNamespace(_state_file=str(path), _state_lock=RLock(), _state={
+        "presets": {}, "electrode_matrix": {"matrix": [[1]]},
+    })
+    path.write_text(json.dumps({"presets": {"electrode_matrix": {"StillVoltage": {"values": STILL}}}}))
+    DropSystem.refresh_presets(system)
+    path.write_text(json.dumps({"presets": {"electrode_matrix": {"StillVoltage": {"values": [42] + STILL[1:]}}}}))
+    DropSystem.refresh_presets(system)
+    assert system._state["presets"]["electrode_matrix"]["StillVoltage"]["values"][0] == 42
+    assert system._state["electrode_matrix"]["matrix"] == [[1]]

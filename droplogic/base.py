@@ -110,6 +110,17 @@ class DropSystem(ABC):
         with self._state_lock:
             return self._state.copy()
 
+    def refresh_presets(self):
+        """Reload stable presets without replacing the live hardware state."""
+        with open(self._state_file, "r", encoding="utf-8") as handle:
+            config = json.load(handle)
+        presets = config.get("presets", {})
+        if not isinstance(presets, dict):
+            raise ValueError("config presets must be an object")
+        with self._state_lock:
+            self._state["presets"] = copy.deepcopy(presets)
+        return copy.deepcopy(presets)
+
     def _derive_runtime_state_file(self, config_file: Optional[str]) -> Optional[str]:
         """Return the sidecar runtime-state path for a config file."""
         if not config_file:

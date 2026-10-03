@@ -51,6 +51,10 @@ from droplogic.utils.drop_vision.imaging_capture import (
     snapshot_capture_settings,
 )
 from droplogic.utils.window_manager import get_window_status
+from droplogic.hardware.modules.electrode_matrix.voltage_profiles import (
+    enforce_voltage_profile,
+    preset_voltage_values,
+)
 
 
 class DropLogicMCPError(RuntimeError):
@@ -1828,19 +1832,31 @@ class DropLogicMCPRuntime:
             raise DropLogicMCPError("values must contain 1, 4, or 9 voltage values.")
         voltage_values = [max(0, min(255, int(value))) for value in voltage_values]
 
-        system = self.require_system()
-        result = system.update_state("electrode_matrix.voltage", voltage_values)
-        if hasattr(system, "set_cached_state"):
-            try:
-                system.set_cached_state("electrode_matrix.initial_voltages", voltage_values)
-            except Exception:
-                pass
+        observed = self._enforce_matrix_voltage(voltage_values, "manual voltage")
         return {
             "ok": True,
             "values": voltage_values,
-            "update_state": self.to_jsonable(result),
+            "observed": observed,
             "status": self.matrix_voltage_status(),
         }
+
+    def _enforce_matrix_voltage(self, values: List[int], name: str) -> List[int]:
+        from droplogic.utils.drop_vision.imaging_capture import _wait_for_hardware_queue
+
+        system = self.require_system()
+        module = getattr(system, "electrode_matrix", None)
+        if module is None or not callable(getattr(module, "_query_voltage", None)):
+            raise DropLogicMCPError("Matrix hardware voltage readback is unavailable")
+
+        def command(target):
+            started_at = time.time()
+            result = system.update_state("electrode_matrix.voltage", target)
+            if result is False or (isinstance(result, dict) and result.get("success") is False):
+                raise RuntimeError("Matrix voltage command rejected")
+            if not _wait_for_hardware_queue(system, timeout=35, started_at=started_at):
+                raise RuntimeError("Matrix voltage command failed or timed out")
+
+        return enforce_voltage_profile(command, module._query_voltage, values, name=name)
 
     def set_matrix_cells(
         self,
@@ -6638,6 +6654,9 @@ class DropLogicMCPRuntime:
         debug: bool = False,
     ) -> Dict[str, Any]:
         """Run AdvancedDrop droplet verification."""
+        refresh = getattr(self.require_system(), "refresh_presets", None)
+        if callable(refresh):
+            refresh()
         advanced_drop = self.require_advanced_drop()
         if save_frames_path:
             save_frames_path = self._resolve_capture_directory(
@@ -6668,6 +6687,21 @@ class DropLogicMCPRuntime:
             "stage_movements": self.to_jsonable(stage_movements),
             "droplets": self.to_jsonable(advanced_drop.droplets.get_droplets_summary()),
         }
+
+    def apply_voltage_preset(self, name: str) -> Dict[str, Any]:
+        """Apply a named voltage preset, rereading config.json first."""
+        system = self.require_system()
+        refresh = getattr(system, "refresh_presets", None)
+        if callable(refresh):
+            refresh()
+        values = preset_voltage_values(system.state, name)
+        observed = self._enforce_matrix_voltage(values, name)
+        return {"ok": True, "name": name, "values": values, "observed": observed}
+
+    def reload_presets(self) -> Dict[str, Any]:
+        """Refresh in-memory presets after a dashboard config edit."""
+        presets = self.require_system().refresh_presets()
+        return {"ok": True, "categories": list(presets)}
 
     def detect_condensates(
         self,
@@ -7037,6 +7071,8 @@ class DropLogicMCPRuntime:
                     "the segment. Pause at a breakpoint and verify deliberately."
                 )
 
+            if getattr(self.system, "electrode_matrix", None) is not None:
+                self.apply_voltage_preset("RunVoltage")
             executor.start(
                 frame_delay=frame_delay,
                 verify_positions=effective_verify_positions,
@@ -7691,6 +7727,8 @@ class DropLogicMCPRuntime:
                 "reduce the batch size or add waypoints, then replan. "
                 "Use allow_failed_plan=true only for explicit supervised debugging."
             )
+        if getattr(self.system, "electrode_matrix", None) is not None:
+            self.apply_voltage_preset("RunVoltage")
         executor.resume()
         return self.to_jsonable(executor.status())
 
@@ -10602,7 +10640,11 @@ class DropLogicMCPRuntime:
         return "fixed_stage", self._normalize_stage_position(fixed_stage_position)
 
     def _get_named_preset(self, *keys: str) -> Dict[str, Any]:
-        state = getattr(self.require_system(), "state", {}) or {}
+        system = self.require_system()
+        refresh = getattr(system, "refresh_presets", None)
+        if callable(refresh):
+            refresh()
+        state = getattr(system, "state", {}) or {}
         current = state.get("presets", {})
         for key in keys:
             if not isinstance(current, dict) or key not in current:

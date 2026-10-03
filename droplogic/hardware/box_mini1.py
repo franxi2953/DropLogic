@@ -10,7 +10,7 @@ from .modules.microscope import MicroscopeModule
 from .modules.camera import CameraModule
 from .modules.light import LightModule
 from .modules.front_panel import FrontPanelModule
-from .modules.electrode_matrix.voltage_profiles import resolve_initial_voltage_profile
+from .modules.electrode_matrix.voltage_profiles import enforce_voltage_profile, preset_voltage_values
 from ..utils.visualizer import StreamerVisualizer, MatrixVisualizer
 import numpy as np
 import serial
@@ -96,7 +96,7 @@ class BOXMini(DropSystem):
             reset_matrix=reset_matrix,
         )
         version = electrode_config.get("version", "DMLite")
-        initial_voltages = resolve_initial_voltage_profile(electrode_config)
+        initial_voltages = preset_voltage_values(self.state, "RunVoltage")
 
         # Define serial locks
         self._temperature_lock = threading.Lock()
@@ -753,8 +753,11 @@ class BOXMini(DropSystem):
             # Initialize Electrode Matrix with config voltage
             if self.electrode_matrix:
                 matrix_state = self.state.get("electrode_matrix", {})
-                initial_voltages = resolve_initial_voltage_profile(matrix_state)
-                self.electrode_matrix.set_voltage(initial_voltages)
+                initial_voltages = preset_voltage_values(self.state, "RunVoltage")
+                enforce_voltage_profile(
+                    self.electrode_matrix.set_voltage, self.electrode_matrix._query_voltage,
+                    initial_voltages, name="RunVoltage",
+                )
                 self.logger.info(f"Electrode matrix initialized with voltage profile: {initial_voltages}")
                 
             # Initialize Light with config values

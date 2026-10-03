@@ -97,6 +97,16 @@
         "last_response": ""
     },
     "presets": {
+        "electrode_matrix": {
+            "RunVoltage": {
+                "values": [60, 55, 0, 0, 55, 55, 55, 55, 55],
+                "notes": "Normal matrix operation and restoration after verification."
+            },
+            "StillVoltage": {
+                "values": [40, 40, 0, 0, 55, 55, 55, 55, 55],
+                "notes": "Whole-board holding profile for long stationary incubations and brief stationary verification; restore RunVoltage before droplet movement."
+            }
+        },
         "stage": {
             "manual_injection": {
                 "position": {

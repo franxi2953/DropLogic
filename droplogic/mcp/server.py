@@ -384,6 +384,16 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         return _runtime_call(runtime.set_matrix_voltage, values)
 
     @mcp.tool()
+    def apply_voltage_preset(name: str) -> Dict[str, Any]:
+        """Apply a whole-board voltage preset with readback. Use StillVoltage only while droplets remain stationary; restore RunVoltage before motion."""
+        return _runtime_call(runtime.apply_voltage_preset, name)
+
+    @mcp.tool()
+    def reload_presets() -> Dict[str, Any]:
+        """Reload DropLogic presets from config.json without restarting hardware."""
+        return _runtime_call(runtime.reload_presets)
+
+    @mcp.tool()
     def set_matrix_cells(
         value: int,
         cells: Optional[List[List[int]]] = None,
@@ -1211,8 +1221,11 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         droplet; failed checks without saved frames should be treated as
         inconclusive during real BoxMini operation. Relative save_frames_path
         values are saved under the managed DropLogic capture directory. The
-        real matrix uses V1=V2=40 V during capture, waits 500 ms, then restores
-        the previous nine-channel voltage profile, including on failure. The
+        real matrix applies the current whole-board StillVoltage preset while
+        electrodes remain stationary, confirms readback within +/-3 V, then
+        restores and confirms RunVoltage before returning. Each profile gets
+        at most three command/readback attempts; an unconfirmed profile raises
+        a voltage alarm. The
         returned ``droplets`` summary contains the persisted ``verified`` value
         for each checked droplet and its recorded parent(s).
         """

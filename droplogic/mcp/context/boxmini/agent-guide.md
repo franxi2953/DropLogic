@@ -46,7 +46,7 @@ This is the pinned BoxMini operating guide entrypoint. It should be sent on ever
 - Before hardware actions, use a fresh `execution_status_summary()` or a targeted status tool unless a recent tool result already proves the needed state.
 - Do not claim physical success unless execution/status/vision/user feedback confirms it.
 - Use logical matrix coordinates `[row, column]`. Do not mix electrode, stage, and camera coordinates.
-- Use presets for stage and imaging. Do not invent absolute stage coordinates, exposure/gain/light values, or calibration math.
+- Use the current named presets for stage, imaging, and electrode voltages. Do not invent absolute stage coordinates, exposure/gain/light values, voltage profiles, or calibration math. Matrix voltage applies to the entire board, not individual droplets. `RunVoltage` is required whenever droplets move; `StillVoltage` is the holding profile for long stationary incubations. `verify_droplets` temporarily uses it while electrodes remain stationary, then restores `RunVoltage` before returning. The MCP rereads `config.json` when presets are applied or droplets are verified, so dashboard edits take effect in the same run.
 - Normal executor operation is microscope brightfield with `follow_droplets`. Do not switch to `whole_chip_camera` unless the user explicitly asks for whole-cartridge/whole-chip visualization or the protocol clearly needs a fixed-view segment.
 
 ## Hardware And Coordinates
