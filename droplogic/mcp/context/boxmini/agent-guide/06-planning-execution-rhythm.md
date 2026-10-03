@@ -6,7 +6,7 @@ Planning only changes logical state. Hardware moves only through `execute_segmen
 Routing objective:
 - Keep every droplet as far inward from cartridge edges as the operation permits. Edge-adjacent injection is a loading condition; relocate the reservoir or product inward before normal extraction and routing, with margin for its full footprint and vital space.
 - Minimize total distance travelled. Prefer nearby legal targets, preserve useful existing positions, and order segments to avoid sending a droplet away and back. Do not move a droplet merely to make the layout uniform.
-- If a merged or mixed droplet already occupies a stable footprint of more than one and fewer than twenty electrodes, prefer routing that larger product directly. Splitting into small droplets only to mix them later usually adds moves and failure opportunities.
+- When a planned mixture needs a volume of one reagent moved from a reservoir or other source, extract or form one compact droplet sized for that reagent's full contribution and route it together. Do not create several small droplets of the same reagent just to transport and merge them at the destination. Prefer stable footprints of 2-19 electrodes when the protocol allows.
 
 Default real-hardware rhythm:
 1. Pool compatible low-risk operations into one bounded physical segment when their intermediate outcomes do not affect later actions. Stop the plan at the next required observation or decision.
