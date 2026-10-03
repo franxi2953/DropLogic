@@ -11,12 +11,13 @@ from droplogic.utils.advanced_drop.feedback import DropletPositionValidator
 
 RUN = [60, 55, 0, 0, 55, 55, 55, 55, 55]
 STILL = [40, 40, 0, 0, 55, 55, 55, 55, 55]
+PREVIOUS = [41, 42, 0, 0, 50, 51, 52, 53, 54]
 
 
 @pytest.fixture
 def verification(monkeypatch):
     events = []
-    driver = SimpleNamespace(initialized_voltages=list(RUN))
+    driver = SimpleNamespace(initialized_voltages=list(PREVIOUS))
     module = SimpleNamespace(matrix=driver, _query_voltage=lambda: list(driver.initialized_voltages))
     advanced = SimpleNamespace(plan=SimpleNamespace(droplet_trajectories={7: [(10, 11)]}), droplets=[])
 
@@ -46,20 +47,40 @@ def verification(monkeypatch):
     return validator, events, driver
 
 
-def test_verification_applies_still_before_photo_and_restores_run(verification):
+def test_verification_applies_still_before_photo_and_restores_previous_profile(verification):
     validator, events, driver = verification
     assert validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7]) == ({7: True}, {7: None})
-    assert events == [("voltage", STILL), ("sleep", 0.5), ("photo", (7, (10, 11), True, None)), ("voltage", RUN), ("sleep", 0.5)]
-    assert driver.initialized_voltages == RUN
+    assert events == [("voltage", STILL), ("sleep", 0.5), ("photo", (7, (10, 11), True, None)), ("voltage", PREVIOUS), ("sleep", 0.5)]
+    assert driver.initialized_voltages == PREVIOUS
 
 
-def test_verification_restores_run_after_camera_error(verification):
+def test_verification_restores_previous_profile_after_camera_error(verification):
     validator, events, driver = verification
     validator._check_droplet_at_position.side_effect = RuntimeError("camera failure")
     with pytest.raises(RuntimeError, match="camera failure"):
         validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
-    assert ("voltage", RUN) in events
-    assert driver.initialized_voltages == RUN
+    assert ("voltage", PREVIOUS) in events
+    assert driver.initialized_voltages == PREVIOUS
+
+
+def test_missing_hardware_readback_fails_closed_before_photo(verification):
+    validator, events, _ = verification
+    validator.system_context.electrode_matrix._query_voltage = None
+    with pytest.raises(RuntimeError, match="hardware readback is unavailable"):
+        validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
+    validator._check_droplet_at_position.assert_not_called()
+    assert not any(event[0] == "voltage" for event in events)
+
+
+def test_restoration_readback_mismatch_reports_voltage_alarm(verification):
+    validator, events, driver = verification
+    mismatch = [48, 48, 0, 0, 48, 48, 48, 48, 48]
+    query_results = [list(PREVIOUS), list(STILL), *([mismatch] * 3)]
+    validator.system_context.electrode_matrix._query_voltage = Mock(side_effect=query_results)
+    with pytest.raises(RuntimeError, match="Voltage alarm"):
+        validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
+    assert ("voltage", PREVIOUS) in events
+    assert driver.initialized_voltages == PREVIOUS
 
 
 def test_out_of_tolerance_prevents_photo_and_reports_alarm(verification):

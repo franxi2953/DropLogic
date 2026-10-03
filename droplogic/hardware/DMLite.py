@@ -34,6 +34,13 @@ class DMLite(DropSystem):
                 columns = self.state.get("electrode_matrix", {}).get("columns", 128)
                 matrix, _ = self._get_initial_electrode_matrix(rows, columns, reset_matrix=True)
                 self.update_state("electrode_matrix.matrix", matrix, priority=Priority.HIGH)
+                run_voltages = preset_voltage_values(self.state, "RunVoltage")
+                enforce_voltage_profile(
+                    self.electrode_matrix.set_voltage,
+                    self.electrode_matrix._query_voltage,
+                    run_voltages,
+                    name="RunVoltage reset",
+                )
             return  # Already initialized
 
         super().__init__("DMLite", state_file=config_file, log_level=log_level)

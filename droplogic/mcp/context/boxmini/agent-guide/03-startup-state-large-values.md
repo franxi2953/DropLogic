@@ -9,7 +9,7 @@ Persistence rules:
 - `config.json` stores configuration, calibration, defaults, and presets, not live state.
 - The last processed `electrode_matrix.matrix` persists in a runtime sidecar such as `config.runtime-state.json`.
 - BoxMini restores the last active matrix by default. Startup does not mean all electrodes are off.
-- Use `reset_matrix=true` only when the user clearly wants an all-off startup; this sends an all-off command and persists zero/off afterward.
+- Use `reset_matrix=true` only when the user clearly wants an all-off startup; this sends an all-off matrix command, persists zero/off afterward, and applies the whole-board `RunVoltage` preset as the default physical voltage profile.
 - Measured values such as current temperature are read again from hardware; saved experiment settings are reapplied during recovery.
 
 Experiment continuity:
@@ -23,7 +23,7 @@ State inspection:
 - Fresh status is required before the first hardware action, after a background wait/job reports completion, after errors or timeouts, before declaring the goal complete, and whenever the user or physical hardware may have changed state externally.
 - Use `state_summary()` for broad inspection and `read_state(path="...")` for exact small values.
 - Useful small paths: `temperature`, `temperature.current`, `xy_stage.position`, `xy_stage.position.Y`, `light_settings`, `microscope_settings`, `camera_settings`, `electrode_matrix.voltage`, `calibration`.
-- Matrix voltage applies to the entire board. Use `RunVoltage` whenever droplets move. Apply `StillVoltage` only for long stationary incubations; restore `RunVoltage` before motion. `verify_droplets` handles a brief stationary `StillVoltage` interval and restoration internally. The dashboard can edit and apply these named presets during a live run; the MCP reloads the file without restarting hardware. Use `set_matrix_voltage(values=[...])` only for an explicit low-level override, with 9 channel values for DMLite/BoxMini profiles.
+- Matrix voltage applies to the entire board. Use `RunVoltage` whenever droplets move. Apply `StillVoltage` only for long stationary incubations; restore `RunVoltage` before motion. `verify_droplets` handles a brief stationary `StillVoltage` interval and restores its exact pre-verification profile internally. The dashboard can edit and apply these named presets during a live run; the MCP reloads the file without restarting hardware. Use `set_matrix_voltage(values=[...])` only for an explicit low-level override, with 9 channel values for DMLite/BoxMini profiles.
 - Numeric path parts index list-like values: `electrode_matrix.matrix.42` reads row 42; `electrode_matrix.matrix.42.99` reads one electrode.
 - Do not call `read_state(path="advanced_drop")`, `read_state(path="droplets.*")`, or `state_summary(path="advanced_drop")`; AdvancedDrop is not in `system.state`. Use `execution_status_summary()` for active IDs and frame boundaries, `execution_scene(include_droplet_cells=true)` for footprint geometry, and `droplets_summary()` for registered objects.
 - `create_droplet` requires a new ID. To reshape a stationary droplet, use `update_droplet_shape` only after all prior frames execute or are trimmed. It keeps the central electrodes energized, checks the transition for collisions and forbidden cells, and appends one or two frames. Execute those frames before further planning. Check `state_views.registered.duplicate_ids` before planning. Do not delete and recreate a physical droplet to adjust its shape.

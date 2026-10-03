@@ -153,13 +153,17 @@ class DropletPositionValidator:
         original_settings = self._snapshot_brightfield_standard_setup()
         matrix_module = getattr(self.system_context, "electrode_matrix", None)
         voltage_change_attempted = False
+        original_voltage = None
         if matrix_module is not None:
             refresh = getattr(self.system_context, "refresh_presets", None)
             if callable(refresh):
                 refresh()
             state = getattr(self.system_context, "state", {}) or {}
-            run_voltage = preset_voltage_values(state, "RunVoltage")
             still_voltage = preset_voltage_values(state, "StillVoltage")
+            # Capture the authoritative hardware profile before changing the board.
+            # Verification must return the exact profile that was active, including
+            # a profile restored from a saved experiment or edited during a run.
+            original_voltage = self._snapshot_matrix_voltage_profile()
         try:
             self._ensure_brightfield_standard_setup()
             if matrix_module is not None:
@@ -200,8 +204,8 @@ class DropletPositionValidator:
                 )
         finally:
             try:
-                if voltage_change_attempted:
-                    self._apply_matrix_voltage_profile(run_voltage, "RunVoltage restoration")
+                if voltage_change_attempted and original_voltage is not None:
+                    self._apply_matrix_voltage_profile(original_voltage, "previous voltage restoration")
             finally:
                 self._restore_brightfield_standard_setup(original_settings)
 
@@ -286,7 +290,17 @@ class DropletPositionValidator:
         query = getattr(module, "_query_voltage", None)
         if not callable(query):
             raise RuntimeError("Matrix voltage hardware readback is unavailable")
-        return list(query())
+        values = list(query())
+        if len(values) != 9:
+            raise RuntimeError(f"Expected nine matrix voltage channels, got {len(values)}")
+        return values
+
+    def _snapshot_matrix_voltage_profile(self) -> List[int]:
+        """Capture the current nine-channel hardware profile before verification."""
+        values = self._read_matrix_voltage_profile()
+        if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in values):
+            raise RuntimeError("Matrix voltage hardware readback contains non-numeric values")
+        return [int(value) for value in values]
 
     def _apply_matrix_voltage_profile(self, values: List[int], name: str) -> List[int]:
         try:
