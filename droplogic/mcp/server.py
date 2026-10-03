@@ -1211,6 +1211,8 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         droplet; failed checks without saved frames should be treated as
         inconclusive during real BoxMini operation. Relative save_frames_path
         values are saved under the managed DropLogic capture directory. The
+        real matrix uses V1=V2=40 V during capture, waits 500 ms, then restores
+        the previous nine-channel voltage profile, including on failure. The
         returned ``droplets`` summary contains the persisted ``verified`` value
         for each checked droplet and its recorded parent(s).
         """

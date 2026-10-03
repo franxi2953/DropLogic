@@ -36,6 +36,8 @@ class DropletPositionValidator:
     BRIGHTFIELD_STANDARD_SETTLE_SECONDS = 0.2
     BRIGHTFIELD_STANDARD_WARMUP_TIMEOUT_SECONDS = 3.0
     BRIGHTFIELD_STANDARD_WARMUP_FRAMES = 3
+    VERIFY_MATRIX_VOLTAGE = 40
+    VERIFY_MATRIX_SETTLE_SECONDS = 0.5
 
     def __init__(self,
                  system_context,
@@ -148,8 +150,16 @@ class DropletPositionValidator:
             from droplogic.output_paths import output_path
             save_frames_path = str(output_path("vision", save_frames_path))
         original_settings = self._snapshot_brightfield_standard_setup()
+        original_voltage = self._snapshot_matrix_voltage_profile()
+        voltage_change_attempted = False
         try:
             self._ensure_brightfield_standard_setup()
+            if original_voltage is not None:
+                verification_voltage = list(original_voltage)
+                verification_voltage[:2] = [self.VERIFY_MATRIX_VOLTAGE] * 2
+                voltage_change_attempted = True
+                self._set_matrix_voltage_profile(verification_voltage)
+                time.sleep(self.VERIFY_MATRIX_SETTLE_SECONDS)
 
             for droplet_id in droplet_ids:
                 trajectory = plan.droplet_trajectories.get(droplet_id)
@@ -184,7 +194,11 @@ class DropletPositionValidator:
                     f"{'FOUND' if found else 'NOT FOUND'}"
                 )
         finally:
-            self._restore_brightfield_standard_setup(original_settings)
+            try:
+                if voltage_change_attempted:
+                    self._set_matrix_voltage_profile(original_voltage)
+            finally:
+                self._restore_brightfield_standard_setup(original_settings)
 
         return results, frame_files
 
@@ -261,6 +275,43 @@ class DropletPositionValidator:
             "light_settings.ring_intensity": light_settings.get("ring_intensity"),
             "light_settings.light_on": light_settings.get("light_on"),
         }
+
+    def _snapshot_matrix_voltage_profile(self) -> Optional[List[int]]:
+        """Capture all channels so verification can restore the actual profile."""
+        module = getattr(self.system_context, "electrode_matrix", None)
+        if module is None:
+            return None
+        driver = getattr(module, "matrix", module)
+        values = None
+        query = getattr(module, "_query_voltage", None)
+        if callable(query):
+            try:
+                values = query()
+            except Exception as exc:
+                self.logger.warning("Matrix voltage readback unavailable; using last commanded profile: %s", exc)
+        if values is None:
+            values = getattr(driver, "initialized_voltages", None)
+        if values is None:
+            matrix_state = (getattr(self.system_context, "state", {}) or {}).get("electrode_matrix", {}) or {}
+            values = matrix_state.get("initial_voltages")
+        if values is None or len(values) != 9:
+            raise RuntimeError("Cannot verify droplets without a complete matrix voltage profile to restore")
+        return [int(value) for value in values]
+
+    def _set_matrix_voltage_profile(self, values: List[int]) -> None:
+        """Wait for the queued voltage command before capture or return."""
+        from ..drop_vision.imaging_capture import _wait_for_hardware_queue
+
+        update_state = getattr(self.system_context, "update_state", None)
+        if not callable(update_state):
+            raise RuntimeError("Cannot set the matrix voltage for droplet verification")
+        started_at = time.time()
+        result = update_state("electrode_matrix.voltage", list(values))
+        if result is False or (isinstance(result, dict) and (
+                result.get("ok") is False or result.get("success") is False)):
+            raise RuntimeError("Matrix voltage command was rejected during droplet verification")
+        if not _wait_for_hardware_queue(self.system_context, timeout=35, started_at=started_at):
+            raise RuntimeError("Matrix voltage command failed or timed out during droplet verification")
 
     def _restore_brightfield_standard_setup(self, settings: Optional[Dict[str, object]]) -> None:
         """Restore microscope/light settings after verification completes."""
