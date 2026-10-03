@@ -974,9 +974,23 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         return _runtime_call(runtime.trim_plan_tail, keep_frames)
 
     @mcp.tool()
-    def droplets_summary(droplet_ids: Optional[List[int]] = None) -> Dict[str, Any]:
-        """Return droplet state; pass IDs to expand only selected records and descriptions."""
-        return _runtime_call(runtime.droplets_summary, droplet_ids=droplet_ids)
+    def droplets_summary(
+        droplet_ids: Optional[List[int]] = None,
+        active_only: bool = False,
+        detail: str = "auto",
+    ) -> Dict[str, Any]:
+        """Read the droplet registry. Defaults to compact IDs; pass IDs for full records including top-left position and relative shape."""
+        return _runtime_call(
+            runtime.droplets_summary,
+            droplet_ids=droplet_ids,
+            active_only=active_only,
+            detail=detail,
+        )
+
+    @mcp.tool()
+    def droplet_info(droplet_id: int) -> Dict[str, Any]:
+        """Read one active or historical droplet by ID, including geometry and metadata."""
+        return _runtime_call(runtime.droplet_info, droplet_id)
 
     @mcp.tool()
     def plan_activation_frame(

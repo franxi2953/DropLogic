@@ -12,6 +12,22 @@ from ..hardware_utils import electrode_to_stage
 from ..logging_config import setup_droplogic_logger
 import time
 
+DROPLET_NAME_MAX_LENGTH = 80
+DROPLET_DESCRIPTION_MAX_LENGTH = 240
+
+
+def normalize_droplet_text(value: Optional[str], field_name: str, max_length: int) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string")
+    value = value.strip()
+    if len(value) > max_length:
+        raise ValueError(f"{field_name} must be at most {max_length} characters")
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError(f"{field_name} must be a single line without control characters")
+    return value
+
 
 @dataclass
 class Droplet:
@@ -28,6 +44,7 @@ class Droplet:
     parent: Optional[int] = None     # Immediate parent ID, when this is a derived droplet
     parent_ids: List[int] = field(default_factory=list)  # All immediate source IDs for merges
     verified: Optional[bool] = None  # True=seen, False=not seen, None=not checked
+    active: bool = True
 
     def __setattr__(self, name, value):
         # We only warn when overwriting an existing initialized value
@@ -77,12 +94,31 @@ class DropletList(list):
             invalidate()
 
     def create_droplet(self, droplet_id, origin, target, **kwargs):
-        """Create and add a droplet to the list."""
+        """Create a droplet or reactivate an inactive historical ID."""
         self._invalidate_verification()
-        if any(int(existing.id) == int(droplet_id) for existing in self):
-            raise ValueError(f"Droplet ID {droplet_id} already exists")
+        existing = self.get_droplet(droplet_id)
+        active_ids = {
+            int(value) for value in (self.parent.plan.active_droplets_per_frame[-1] or [])
+        } if getattr(self.parent, "plan", None) and getattr(self.parent.plan, "active_droplets_per_frame", None) else None
+        if existing is not None and (int(droplet_id) in active_ids if active_ids is not None else getattr(existing, "active", True)):
+            raise ValueError(f"Droplet {droplet_id} already exists and is active")
         droplet = create_droplet(droplet_id, origin, target, **kwargs)
-        self.append(droplet)
+        if existing is None:
+            self.append(droplet)
+        else:
+            for field_name in ("shape", "origin_corner", "target_corner", "priority", "vital_space", "electrode_count"):
+                setattr(existing, field_name, getattr(droplet, field_name))
+            if "name" in kwargs:
+                existing.name = droplet.name
+            if "description" in kwargs:
+                existing.description = droplet.description
+            if "parent" in kwargs:
+                existing.parent = droplet.parent
+            if "parent_ids" in kwargs:
+                existing.parent_ids = droplet.parent_ids
+            existing.active = True
+            existing.verified = None
+            droplet = existing
 
         # If there's an existing plan, add a new frame with the droplet at its origin position
         if hasattr(self.parent, 'plan') and self.parent.plan and self.parent.plan.frames:
@@ -128,12 +164,11 @@ class DropletList(list):
         the logical droplet is removed from the active set.
         """
         self._invalidate_verification()
-        for i, droplet in enumerate(self):
-            if droplet.id == droplet_id:
-                self.pop(i)
+        for droplet in self:
+            if droplet.id == droplet_id and getattr(droplet, "active", True) and droplet in self.active_droplets():
+                droplet.active = False
                 self._append_delete_frame(droplet, persist_electrodes=persist_electrodes)
-                self.system.logger.info(f"Deleted droplet {droplet_id}")
-                # Note: Plan is not reset - use move() to replan for remaining droplets
+                self.system.logger.info(f"Inactivated droplet {droplet_id}")
                 return True
         self.system.logger.warning(f"Droplet {droplet_id} not found")
         return False
@@ -196,6 +231,39 @@ class DropletList(list):
             "new_shape_size": len(new_cells), "origin": origin,
         })
         return droplet
+
+    def set_droplet_metadata(self, droplet_id: int, *, name=None, description=None):
+        droplet = self.get_droplet(droplet_id)
+        if droplet is None:
+            raise ValueError(f"Droplet {droplet_id} not found")
+        normalized_name = normalize_droplet_text(name, "name", DROPLET_NAME_MAX_LENGTH) if name is not None else None
+        normalized_description = normalize_droplet_text(description, "description", DROPLET_DESCRIPTION_MAX_LENGTH) if description is not None else None
+        if name is not None:
+            droplet.name = normalized_name
+        if description is not None:
+            droplet.description = normalized_description
+        return droplet
+
+    def active_droplets(self):
+        plan = getattr(self.parent, "plan", None)
+        if plan is not None and getattr(plan, "active_droplets_per_frame", None):
+            active_ids = {int(value) for value in plan.active_droplets_per_frame[-1] or []}
+            return [droplet for droplet in self if int(droplet.id) in active_ids]
+        return [droplet for droplet in self if getattr(droplet, "active", True)]
+
+    def record_transient_products(self, plan, parent_ids=()):
+        known_ids = {int(droplet.id) for droplet in self}
+        appeared = {int(value) for frame_ids in getattr(plan, "active_droplets_per_frame", []) or [] for value in frame_ids or []}
+        for raw_id, trajectory in (getattr(plan, "droplet_trajectories", {}) or {}).items():
+            droplet_id = int(raw_id)
+            if droplet_id in known_ids or droplet_id not in appeared or not trajectory:
+                continue
+            position = trajectory[-1]
+            if position is None:
+                continue
+            self.append(create_droplet(droplet_id, tuple(position), tuple(position), parent_ids=list(parent_ids), verified=None))
+            self[-1].active = False
+            known_ids.add(droplet_id)
 
     def _append_delete_frame(self, droplet: Droplet, persist_electrodes: bool = False) -> None:
         plan = getattr(self.parent, "plan", None)

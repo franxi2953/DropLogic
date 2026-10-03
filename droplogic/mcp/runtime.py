@@ -5108,32 +5108,80 @@ class DropLogicMCPRuntime:
                 "executor": self._compact_executor_status(executor_status),
             }
 
-    def droplets_summary(self, droplet_ids: Optional[Iterable[int]] = None) -> Dict[str, Any]:
-        """Return compact droplet state, optionally expanding selected droplet records."""
+    def droplets_summary(
+        self,
+        droplet_ids: Optional[List[int]] = None,
+        active_only: bool = False,
+        detail: str = "auto",
+    ) -> Dict[str, Any]:
+        """Return compact IDs by default, or selected detailed registry records."""
+        if detail not in {"auto", "full", "ids"}:
+            raise DropLogicMCPError("detail must be 'auto', 'full', or 'ids'")
+        requested_ids = None
+        if droplet_ids is not None:
+            if not isinstance(droplet_ids, list) or any(
+                isinstance(value, bool) or not isinstance(value, int) for value in droplet_ids
+            ):
+                raise DropLogicMCPError("droplet_ids must be a list of integer IDs")
+            requested_ids = set(droplet_ids)
         advanced_drop = self.require_advanced_drop()
-        summary = self.to_jsonable(advanced_drop.droplets.get_droplets_summary())
-        if droplet_ids is None:
-            return summary
-        requested = []
-        for value in droplet_ids:
-            try:
-                requested.append(int(value))
-            except (TypeError, ValueError) as exc:
-                raise DropLogicMCPError("droplet_ids must contain integer IDs.") from exc
-        requested = list(dict.fromkeys(requested))
-        entries = summary.get("droplets") if isinstance(summary, dict) else None
-        if not isinstance(entries, list):
-            entries = []
-        by_id = {
-            int(entry.get("id")): entry
-            for entry in entries
-            if isinstance(entry, dict) and entry.get("id") is not None
-        }
-        summary["droplets"] = [by_id[item] for item in requested if item in by_id]
-        summary["requested_droplet_ids"] = requested
-        summary["missing_droplet_ids"] = [item for item in requested if item not in by_id]
-        summary["detail_scope"] = "requested_droplets"
+        with self._lock:
+            summary = dict(self.to_jsonable(advanced_drop.droplets.get_droplets_summary()))
+        resolved_detail = ("full" if requested_ids is not None else "ids") if detail == "auto" else detail
+        entries = summary.get("droplets") or []
+        selected = [
+            entry for entry in entries
+            if (requested_ids is None or entry.get("id") in requested_ids)
+            and (not active_only or entry.get("active"))
+        ]
+        if resolved_detail == "ids":
+            summary.pop("droplets", None)
+            summary["droplet_ids"] = [entry["id"] for entry in selected]
+            summary["active_droplet_ids"] = [entry["id"] for entry in selected if entry.get("active")]
+        else:
+            detailed = []
+            get_info = getattr(advanced_drop.droplets, "get_droplet_info", None)
+            for entry in selected:
+                record = dict(entry)
+                if callable(get_info):
+                    info = get_info(entry.get("id"))
+                    if isinstance(info, dict):
+                        if "shape" in info:
+                            shape = self.to_jsonable(info["shape"])
+                            if isinstance(shape, list):
+                                try:
+                                    shape = sorted(shape, key=lambda cell: tuple(cell))
+                                except (TypeError, ValueError):
+                                    pass
+                            record["shape"] = shape
+                        if "current_position" in info:
+                            record["top_left_corner"] = self.to_jsonable(info["current_position"])
+                if record.get("current_position") is not None:
+                    record.setdefault("top_left_corner", record["current_position"])
+                detailed.append(record)
+            summary["droplets"] = detailed
+        summary["returned_count"] = len(selected)
+        if requested_ids is not None:
+            summary["requested_droplet_ids"] = sorted(requested_ids)
+            summary["missing_droplet_ids"] = sorted(
+                requested_ids - {entry.get("id") for entry in entries}
+            )
+        summary["agent_hint"] = (
+            "To inspect particular droplets in detail, call "
+            "droplets_summary(droplet_ids=[...]); detailed records include "
+            "top_left_corner and relative shape."
+        )
         return summary
+
+    def droplet_info(self, droplet_id: int) -> Dict[str, Any]:
+        """Read one active or historical droplet by its ID."""
+        if isinstance(droplet_id, bool) or not isinstance(droplet_id, int):
+            raise DropLogicMCPError("droplet_id must be an integer")
+        summary = self.droplets_summary(droplet_ids=[droplet_id], detail="full")
+        entries = summary.get("droplets") or []
+        if not entries:
+            raise DropLogicMCPError(f"Droplet {droplet_id} not found")
+        return entries[0]
 
     def _plan_advanced_drop_primitive(
         self,
