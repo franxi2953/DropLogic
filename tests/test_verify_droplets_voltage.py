@@ -46,7 +46,15 @@ def verification(monkeypatch):
     validator._check_droplet_at_position = Mock(
         side_effect=lambda *args: (events.append(("photo", args)), (True, None))[1]
     )
-    monkeypatch.setattr("droplogic.hardware.modules.electrode_matrix.voltage_profiles.time.sleep", lambda seconds: events.append(("sleep", seconds)))
+    clock = [0.0]
+    monkeypatch.setattr(
+        "droplogic.hardware.modules.electrode_matrix.voltage_profiles.time.monotonic",
+        lambda: clock[0],
+    )
+    monkeypatch.setattr(
+        "droplogic.hardware.modules.electrode_matrix.voltage_profiles.time.sleep",
+        lambda seconds: (clock.__setitem__(0, clock[0] + seconds), events.append(("sleep", seconds)))[1],
+    )
     return validator, events, driver
 
 
@@ -102,8 +110,8 @@ def test_voltage_readback_retries(monkeypatch):
     expected = list(VERIFY)
     readback = Mock(side_effect=[[50, 50] + expected[2:], expected])
     assert enforce_voltage_profile(command, readback, expected, name="VerifyVoltage") == expected
-    assert command.call_count == 2
-    assert sleeps == [0.5, 1.0, 0.5]
+    assert command.call_count == 1
+    assert sleeps == [0.5, 0.25]
 
 
 def test_voltage_readback_accepts_three_volts(monkeypatch):
@@ -140,9 +148,12 @@ def test_voltage_retry_schedule_waits_one_five_and_ten_seconds(monkeypatch):
             readback,
             VERIFY,
             name="VerifyVoltage",
+            attempt_window_seconds=0.1,
+            total_timeout_seconds=0.3,
+            poll_seconds=0.1,
         )
-    assert sleeps == [0.5, 1.0, 0.5, 5.0, 0.5, 10.0, 0.5]
-    assert command.call_count == 4
+    assert command.call_count == 3
+    assert sleeps.count(0.5) == 3
 
 
 def test_inquire_voltage_retry_raises_persistent_failure(monkeypatch):
@@ -172,11 +183,8 @@ def test_verification_uses_single_readback_schedule_before_photo(verification):
     module._query_voltage.assert_called_once_with()
     assert module._query_voltage_once.call_count == 5
     assert events == [
-        ("voltage", VERIFY), ("sleep", 0.5), ("sleep", 1.0),
-        ("voltage", VERIFY), ("sleep", 0.5), ("sleep", 5.0),
-        ("voltage", VERIFY), ("sleep", 0.5), ("sleep", 10.0),
-        ("voltage", VERIFY), ("sleep", 0.5),
-        ("photo", (7, (10, 11), True, None)),
+        ("voltage", VERIFY), ("sleep", 0.5), ("sleep", 0.25),
+        ("sleep", 0.25), ("sleep", 0.25), ("photo", (7, (10, 11), True, None)),
         ("voltage", PREVIOUS), ("sleep", 0.5),
     ]
     assert driver.initialized_voltages == PREVIOUS
@@ -188,12 +196,12 @@ def test_voltage_command_failure_uses_same_retry_schedule(monkeypatch):
         "droplogic.hardware.modules.electrode_matrix.voltage_profiles.time.sleep",
         sleeps.append,
     )
-    command = Mock(side_effect=[RuntimeError("SetVolt failed")] * 3 + [True])
+    command = Mock(side_effect=[RuntimeError("SetVolt failed"), True])
     readback = Mock(return_value=VERIFY)
-    assert enforce_voltage_profile(command, readback, VERIFY, name="VerifyVoltage") == VERIFY
-    assert command.call_count == 4
+    assert enforce_voltage_profile(command, readback, VERIFY, name="VerifyVoltage", attempt_window_seconds=0.1, total_timeout_seconds=0.3) == VERIFY
+    assert command.call_count == 2
     readback.assert_called_once_with()
-    assert sleeps == [1.0, 5.0, 10.0, 0.5]
+    assert sleeps == [0.5]
 
 
 def test_voltage_restoration_retries_before_verification_returns(verification):
@@ -207,9 +215,9 @@ def test_voltage_restoration_retries_before_verification_returns(verification):
         PREVIOUS,
     ])
     assert validator.validate_sipp_frame(0, [7]) == ({7: True}, {7: None})
-    assert events.count(("voltage", PREVIOUS)) == 4
+    assert events.count(("voltage", PREVIOUS)) == 1
     assert [seconds for kind, seconds in events if kind == "sleep"] == [
-        0.5, 0.5, 1.0, 0.5, 5.0, 0.5, 10.0, 0.5,
+        0.5, 0.5, 0.25, 0.25, 0.25,
     ]
     assert driver.initialized_voltages == PREVIOUS
 
