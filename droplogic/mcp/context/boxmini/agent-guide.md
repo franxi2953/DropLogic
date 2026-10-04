@@ -97,6 +97,7 @@ This is the pinned BoxMini operating guide entrypoint. It should be sent on ever
 ## Reservoir, Injection, And Extraction Contract
 - Injection holes and matrix geometry come from `cartridge.default.json`.
 - Before asking the user to inject, create/activate the reservoir on the real matrix, execute activation, verify/inspect, then `move_stage(preset="manual_injection")`.
+- Keep an activated injection reservoir separated from the loading hole and cartridge edge by at least `2`, preferably `3`, inactive electrodes. The reservoir does not need to sit exactly underneath the hole: position the stage and use the reservoir side nearest the hole while preserving this buffer; never activate a footprint flush against the border.
 - Wait for user confirmation after manual injection.
 - Before extraction, relocate an injected reservoir `5-10` electrodes from the edge, execute, and verify.
 - Before `create_droplet` or reservoir activation, budget the entire extraction campaign: product count including planned surplus/replacements, product footprint, extraction direction/batches, and residual margin. For product area `count * width * height`, choose a reservoir with at least `max(2 * product_area, product_area + 20)` electrodes and an orthogonal sweep dimension that can contain the planned staggered products and vital-space clearance. Do not create a provisional undersized reservoir and hope later smaller batches will compensate; if the required reservoir cannot fit at the injection geometry, stop before activation and choose a different loading/refill plan.

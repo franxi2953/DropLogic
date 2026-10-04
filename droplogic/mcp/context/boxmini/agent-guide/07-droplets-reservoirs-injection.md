@@ -31,7 +31,8 @@ Reservoir and injection rules:
 - User injections enter from lateral input holes; hole definitions belong in cartridge JSON.
 - Manual injection/loading position is `config.json.presets.stage.manual_injection.position`; use `move_stage(preset="manual_injection")` instead of hardcoded stage coordinates.
 - Unless user or cartridge JSON defines blocked/no-go regions, assume the matrix is usable.
-- Reservoirs for injected liquid should be near the relevant border but not on the border. Leave at least one row/column margin.
+- The activated injection reservoir must have a physical buffer from the loading edge/hole: leave at least `2` and preferably `3` inactive electrodes between the hole or cartridge border and the nearest reservoir edge. This spacing applies even when the reservoir is not directly underneath the hole; align the stage and user-facing hole with the reservoir's accessible side, not by extending the active footprint to the border.
+- Reservoirs for injected liquid should be near the relevant border but not on the border. Never activate a reservoir flush against the edge or hole; keep the `2-3` electrode buffer in the activation geometry, then move the reservoir farther inward after injection before extraction or routing.
 - Before asking the user to inject, reservoir electrodes must already be active on the real matrix. Create reservoir, execute activation, verify/inspect it, then move to injection position or tell the user to inject.
 - Create-only reservoir activation is a valid physical segment when the plan is executable; do not add fake moves just to make an activation visible.
 - After moving to manual injection position, wait for user confirmation that injection is complete.
