@@ -1870,7 +1870,8 @@ class DropLogicMCPRuntime:
             if not _wait_for_hardware_queue(system, timeout=35, started_at=started_at):
                 raise RuntimeError("Matrix voltage command failed or timed out")
 
-        return enforce_voltage_profile(command, module._query_voltage, values, name=name)
+        readback = getattr(module, "_query_voltage_once", module._query_voltage)
+        return enforce_voltage_profile(command, readback, values, name=name)
 
     def set_matrix_cells(
         self,

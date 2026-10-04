@@ -285,9 +285,11 @@ class DropletPositionValidator:
             "light_settings.light_on": light_settings.get("light_on"),
         }
 
-    def _read_matrix_voltage_profile(self) -> List[int]:
+    def _read_matrix_voltage_profile(self, *, single_attempt=False) -> List[int]:
         module = getattr(self.system_context, "electrode_matrix", None)
         query = getattr(module, "_query_voltage", None)
+        if single_attempt:
+            query = getattr(module, "_query_voltage_once", query)
         if not callable(query):
             raise RuntimeError("Matrix voltage hardware readback is unavailable")
         values = list(query())
@@ -305,7 +307,8 @@ class DropletPositionValidator:
     def _apply_matrix_voltage_profile(self, values: List[int], name: str) -> List[int]:
         try:
             return enforce_voltage_profile(
-                self._set_matrix_voltage_profile, self._read_matrix_voltage_profile,
+                self._set_matrix_voltage_profile,
+                lambda: self._read_matrix_voltage_profile(single_attempt=True),
                 values, name=name,
             )
         except Exception as exc:

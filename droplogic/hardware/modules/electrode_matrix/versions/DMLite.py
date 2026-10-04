@@ -306,17 +306,18 @@ class DMLite:
         return None
 
     def _query_voltage(self):
+        return query_voltage_with_retries(self._query_voltage_once)
+
+    def _query_voltage_once(self):
+        """One SDK read; the caller owns the retry schedule."""
         if microfluidics is None:
             return tuple(self.initialized_voltages)
 
-        def read_once():
-            values = [ctypes.c_int(index + 1) for index in range(9)]
-            result = microfluidics.InquireVolt(*[ctypes.byref(value) for value in values])
-            if result < 0:
-                raise RuntimeError(f"InquireVolt failed with code {result}")
-            return tuple(value.value for value in values)
-
-        return query_voltage_with_retries(read_once)
+        values = [ctypes.c_int(index + 1) for index in range(9)]
+        result = microfluidics.InquireVolt(*[ctypes.byref(value) for value in values])
+        if result < 0:
+            raise RuntimeError(f"InquireVolt failed with code {result}")
+        return tuple(value.value for value in values)
 
     def _helper_initialize(self):
         init_result = microfluidics.InitUSB()

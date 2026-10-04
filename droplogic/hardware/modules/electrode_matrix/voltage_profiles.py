@@ -6,8 +6,9 @@ import time
 # present on this matrix and must remain zero or SetVolt/InquireVolt fails.
 DEFAULT_INITIAL_VOLTAGE_PROFILE = (60, 55, 0, 0, 0, 0, 0, 0, 0)
 VOLTAGE_TOLERANCE = 3
-INQUIRE_VOLT_RETRIES = 3
-INQUIRE_VOLT_RETRY_DELAY = 0.25
+# The controller can need several seconds to settle after a SetVolt command.
+# Retry intervals are cumulative waits between attempts: 1 s, then 5 s, then 10 s.
+VOLTAGE_RETRY_DELAYS = (1.0, 5.0, 10.0)
 VOLTAGE_PRESET_ALIASES = {
     "SteelVoltage": "StillVoltage",
 }
@@ -74,10 +75,21 @@ def preset_voltage_values(state, name):
     return with_v3_v4_off(values)
 
 
-def enforce_voltage_profile(command, readback, values, *, name, attempts=3,
+def enforce_voltage_profile(command, readback, values, *, name, attempts=None,
                             tolerance=VOLTAGE_TOLERANCE, settle_seconds=0.5,
-                            poll_seconds=0.1, readback_timeout=2.0):
-    """Send a full profile and confirm hardware readback before returning."""
+                            retry_delays=VOLTAGE_RETRY_DELAYS):
+    """Send a full profile and confirm hardware readback before returning.
+
+    A failed readback causes a fresh SetVolt and readback attempt after the
+    configured delay schedule.  The defaults deliberately wait 1, 5, and 10
+    seconds instead of hammering the USB controller while it settles.
+    Supply a single-attempt readback so SDK retries do not nest inside this
+    schedule. Each attempt performs one readback after the settling delay.
+    """
+    retry_delays = tuple(max(0.0, float(delay)) for delay in retry_delays)
+    if attempts is None:
+        attempts = len(retry_delays) + 1
+    attempts = max(1, int(attempts))
     expected = list(values)
     last_observed = None
     last_error = None
@@ -85,23 +97,17 @@ def enforce_voltage_profile(command, readback, values, *, name, attempts=3,
         try:
             command(expected)
             time.sleep(settle_seconds)
-            deadline = time.monotonic() + readback_timeout
-            while True:
-                try:
-                    observed = list(readback())
-                    if len(observed) != 9:
-                        raise ValueError(f"Expected nine readback channels, got {len(observed)}")
-                    last_observed = observed
-                    if all(abs(int(actual) - target) <= tolerance
-                           for actual, target in zip(observed, expected)):
-                        return observed
-                except Exception as exc:
-                    last_error = exc
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(min(poll_seconds, max(0, deadline - time.monotonic())))
+            observed = list(readback())
+            if len(observed) != 9:
+                raise ValueError(f"Expected nine readback channels, got {len(observed)}")
+            last_observed = observed
+            if all(abs(int(actual) - target) <= tolerance
+                   for actual, target in zip(observed, expected)):
+                return observed
         except Exception as exc:
             last_error = exc
+        if attempt < attempts and retry_delays:
+            time.sleep(retry_delays[min(attempt - 1, len(retry_delays) - 1)])
     raise RuntimeError(
         f"Voltage alarm: {name} did not reach target after {attempts} attempts; "
         f"expected={expected}, observed={last_observed}, tolerance=+/-{tolerance} V, "
@@ -109,15 +115,17 @@ def enforce_voltage_profile(command, readback, values, *, name, attempts=3,
     )
 
 
-def query_voltage_with_retries(readback, *, attempts=INQUIRE_VOLT_RETRIES,
-                               retry_delay=INQUIRE_VOLT_RETRY_DELAY):
+def query_voltage_with_retries(readback, *, attempts=None,
+                               retry_delays=VOLTAGE_RETRY_DELAYS):
     """Read the complete voltage profile, retrying transient SDK read failures.
 
-    DMLite's ``InquireVolt`` occasionally returns a negative status while the
-    controller is settling after a voltage command.  A retry is safe because
-    this operation is read-only; a persistent failure is still raised so
+    DMLite's ``InquireVolt`` can return a transient negative status. A retry
+    is safe because this operation is read-only; a persistent failure is raised so
     callers cannot continue with an assumed or stale profile.
     """
+    retry_delays = tuple(max(0.0, float(delay)) for delay in retry_delays)
+    if attempts is None:
+        attempts = len(retry_delays) + 1
     attempts = max(1, int(attempts))
     last_error = None
     for attempt in range(attempts):
@@ -130,6 +138,7 @@ def query_voltage_with_retries(readback, *, attempts=INQUIRE_VOLT_RETRIES,
             return observed
         except Exception as exc:
             last_error = exc
-            if attempt + 1 < attempts:
-                time.sleep(max(0.0, float(retry_delay)))
+            if attempt + 1 < attempts and retry_delays:
+                delay_index = min(attempt, len(retry_delays) - 1)
+                time.sleep(retry_delays[delay_index])
     raise last_error

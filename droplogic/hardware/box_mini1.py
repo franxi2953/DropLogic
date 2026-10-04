@@ -82,7 +82,7 @@ class BOXMini(DropSystem):
                 run_voltages = preset_voltage_values(self.state, "RunVoltage")
                 enforce_voltage_profile(
                     self.electrode_matrix.set_voltage,
-                    self.electrode_matrix._query_voltage,
+                    self.electrode_matrix._query_voltage_once,
                     run_voltages,
                     name="RunVoltage reset",
                 )
@@ -762,7 +762,7 @@ class BOXMini(DropSystem):
                 matrix_state = self.state.get("electrode_matrix", {})
                 initial_voltages = preset_voltage_values(self.state, "RunVoltage")
                 enforce_voltage_profile(
-                    self.electrode_matrix.set_voltage, self.electrode_matrix._query_voltage,
+                    self.electrode_matrix.set_voltage, self.electrode_matrix._query_voltage_once,
                     initial_voltages, name="RunVoltage",
                 )
                 self.logger.info(f"Electrode matrix initialized with voltage profile: {initial_voltages}")

@@ -126,3 +126,7 @@ class ElectrodeMatrixModule:
         :return: The current voltage value.
         """
         return self.matrix._query_voltage()
+
+    def _query_voltage_once(self):
+        """Read once when the caller already enforces a retry schedule."""
+        return self.matrix._query_voltage_once()
