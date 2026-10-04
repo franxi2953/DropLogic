@@ -74,9 +74,9 @@ class DropSystem(ABC):
         # AdvancedDrop will be initialized by child classes after hardware setup
 
         # config.json is reserved for stable configuration, calibration,
-        # defaults, and presets. Runtime persistence writes only explicitly
-        # tracked physical state, currently the active electrode matrix, to a
-        # separate local runtime-state file.
+        # defaults, and presets. All mutable runtime state is written through
+        # one local runtime-state envelope; physical state and application
+        # snapshots use separate sections and the same atomic writer.
         self._setup_state_persistence(enabled=True)
         
         # Initialize queue system

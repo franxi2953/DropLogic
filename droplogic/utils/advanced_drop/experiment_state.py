@@ -75,6 +75,8 @@ class LatestExperiment:
         with self._lock:
             return {**self._summary, "available": bool(self._summary),
                     "restore_required": self.restore_required,
+                    "storage": "unified_runtime_state" if self._runtime_state_owner is not None else "legacy_checkpoint",
+                    "path": self.path,
                     "can_restore": bool(self._summary) and self.restore_required,
                     **({"error": self.error} if self.error else {})}
 
