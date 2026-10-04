@@ -160,9 +160,7 @@ class DropletPositionValidator:
                 refresh()
             state = getattr(self.system_context, "state", {}) or {}
             verify_voltage = preset_voltage_values(state, "VerifyVoltage")
-            # Capture the authoritative hardware profile before changing the board.
-            # Verification must return the exact profile that was active, including
-            # a profile restored from a saved experiment or edited during a run.
+            # Restore the last SetVolt target, not its noisy measured readback.
             original_voltage = self._snapshot_matrix_voltage_profile()
         try:
             self._ensure_brightfield_standard_setup()
@@ -298,19 +296,35 @@ class DropletPositionValidator:
         return values
 
     def _snapshot_matrix_voltage_profile(self) -> List[int]:
-        """Capture the current nine-channel hardware profile before verification."""
+        """Capture the last commanded profile and check readback availability."""
         values = self._read_matrix_voltage_profile()
         if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in values):
             raise RuntimeError("Matrix voltage hardware readback contains non-numeric values")
-        return [int(value) for value in values]
+        module = self.system_context.electrode_matrix
+        driver = getattr(module, "matrix", None)
+        commanded = getattr(driver, "initialized_voltages", None)
+        if commanded is None:
+            state = getattr(self.system_context, "state", {}) or {}
+            commanded = state.get("electrode_matrix", {}).get("voltage")
+        if not isinstance(commanded, (list, tuple)) or len(commanded) != 9:
+            raise RuntimeError("Matrix commanded voltage profile is unavailable; refusing to restore measured voltages")
+        if any(isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 255
+               for value in commanded):
+            raise RuntimeError("Matrix commanded voltage profile contains invalid values")
+        # InquireVolt reports e.g. 61/56 for a 60/55 command. On the lab controller,
+        # sending that measured 61/56 back after VerifyVoltage did not restore Run.
+        self.logger.info("Verification voltage snapshot: commanded=%s, measured=%s", commanded, values)
+        return list(commanded)
 
     def _apply_matrix_voltage_profile(self, values: List[int], name: str) -> List[int]:
         try:
-            return enforce_voltage_profile(
+            observed = enforce_voltage_profile(
                 self._set_matrix_voltage_profile,
                 lambda: self._read_matrix_voltage_profile(single_attempt=True),
                 values, name=name,
             )
+            self.logger.info("Verification voltage confirmed: %s target=%s, measured=%s", name, values, observed)
+            return observed
         except Exception as exc:
             self.logger.error("Droplet verification voltage alarm: %s", exc)
             raise

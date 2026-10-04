@@ -1223,10 +1223,11 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         values are saved under the managed DropLogic capture directory. The
         real matrix applies the current whole-board VerifyVoltage preset while
         electrodes remain stationary, confirms readback within +/-3 V, then
-        restores and confirms the exact profile that was active before
+        restores and confirms the previous commanded profile (not the measured
+        readback, which can differ by 1-2 V) that was active before
         verification. StillVoltage is reserved for long stationary incubations;
         keep RunVoltage active before movement. Each profile gets
-        at most three command/readback attempts; an unconfirmed profile raises
+        a 15-second readback window after each write, up to 60 seconds total; an unconfirmed profile raises
         a voltage alarm. The
         returned ``droplets`` summary contains the persisted ``verified`` value
         for each checked droplet and its recorded parent(s).

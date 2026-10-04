@@ -58,11 +58,52 @@ def verification(monkeypatch):
     return validator, events, driver
 
 
-def test_verification_applies_still_before_photo_and_restores_previous_profile(verification):
+def test_verification_applies_verify_before_photo_and_restores_commanded_profile(verification):
     validator, events, driver = verification
     assert validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7]) == ({7: True}, {7: None})
     assert events == [("voltage", VERIFY), ("sleep", 0.5), ("photo", (7, (10, 11), True, None)), ("voltage", PREVIOUS), ("sleep", 0.5)]
     assert driver.initialized_voltages == PREVIOUS
+
+
+def test_verification_does_not_send_measured_run_voltage_as_target(verification):
+    validator, events, driver = verification
+    driver.initialized_voltages = list(RUN)
+    module = validator.system_context.electrode_matrix
+    module._query_voltage = Mock(return_value=[61, 56] + RUN[2:])
+    module._query_voltage_once = lambda: [value + (1 if index < 2 else 0)
+                                        for index, value in enumerate(driver.initialized_voltages)]
+    assert validator.validate_sipp_frame(0, [7]) == ({7: True}, {7: None})
+    assert [value for kind, value in events if kind == "voltage"] == [VERIFY, RUN]
+    assert driver.initialized_voltages == RUN
+
+
+def test_verification_restores_still_instead_of_always_using_run(verification):
+    validator, events, driver = verification
+    still = [40, 40] + RUN[2:]
+    driver.initialized_voltages = list(still)
+    validator.system_context.electrode_matrix._query_voltage = lambda: [41, 41] + RUN[2:]
+    validator.system_context.electrode_matrix._query_voltage_once = lambda: driver.initialized_voltages
+    assert validator.validate_sipp_frame(0, [7]) == ({7: True}, {7: None})
+    assert [value for kind, value in events if kind == "voltage"] == [VERIFY, still]
+
+
+def test_stale_entry_readback_does_not_replace_commanded_profile(verification):
+    validator, events, driver = verification
+    driver.initialized_voltages = list(RUN)
+    validator.system_context.electrode_matrix._query_voltage = lambda: [20, 21] + RUN[2:]
+    validator.system_context.electrode_matrix._query_voltage_once = lambda: driver.initialized_voltages
+    assert validator.validate_sipp_frame(0, [7]) == ({7: True}, {7: None})
+    assert [value for kind, value in events if kind == "voltage"] == [VERIFY, RUN]
+
+
+def test_missing_commanded_profile_fails_before_changing_voltage(verification):
+    validator, events, driver = verification
+    del driver.initialized_voltages
+    validator.system_context.electrode_matrix._query_voltage = lambda: RUN
+    with pytest.raises(RuntimeError, match="commanded voltage profile is unavailable"):
+        validator.validate_sipp_frame(0, [7])
+    validator._check_droplet_at_position.assert_not_called()
+    assert not any(kind == "voltage" for kind, _ in events)
 
 
 def test_verification_restores_previous_profile_after_camera_error(verification):
