@@ -1,5 +1,6 @@
 """Versioned runtime checkpoints. JSON data only; never unpickle input files."""
 import gzip
+import base64
 import json
 import os
 import tempfile
@@ -115,6 +116,8 @@ def read_checkpoint(path):
         payload = (envelope.get("application") or {}).get("experiment")
         if payload is None:
             raise ValueError("Unified runtime state has no saved experiment")
+        if payload.get("encoding") == "gzip+base64":
+            payload = json.loads(gzip.decompress(base64.b64decode(payload["data"])).decode("utf-8"))
         return payload
     with gzip.open(path, "rt", encoding="utf-8") as handle:
         payload = json.load(handle)

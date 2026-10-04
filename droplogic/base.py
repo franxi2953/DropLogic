@@ -1,4 +1,6 @@
 import json
+import base64
+import gzip
 import os
 import threading
 import time
@@ -355,7 +357,17 @@ class DropSystem(ABC):
         """Return the latest application snapshot from the unified store."""
         with self._state_lock:
             value = self._runtime_state.get("application", {}).get("experiment")
-            return copy.deepcopy(value) if isinstance(value, dict) else None
+            if not isinstance(value, dict):
+                return None
+            if value.get("encoding") == "gzip+base64" and isinstance(value.get("data"), str):
+                try:
+                    raw = gzip.decompress(base64.b64decode(value["data"]))
+                    decoded = json.loads(raw.decode("utf-8"))
+                    return decoded if isinstance(decoded, dict) else None
+                except Exception as exc:
+                    self.logger.warning("Could not decode unified experiment snapshot: %s", exc)
+                    return None
+            return copy.deepcopy(value)
 
     def _runtime_experiment_reset_recorded(self) -> bool:
         with self._state_lock:
@@ -370,8 +382,12 @@ class DropSystem(ABC):
             self._runtime_state["version"] = self.RUNTIME_STATE_VERSION
             self._runtime_state["system"] = self._name
             self._runtime_state["updated_at"] = time.time()
+            encoded = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode("utf-8")
             application = self._runtime_state.setdefault("application", {})
-            application["experiment"] = copy.deepcopy(payload)
+            application["experiment"] = {
+                "encoding": "gzip+base64",
+                "data": base64.b64encode(gzip.compress(encoded, compresslevel=6)).decode("ascii"),
+            }
             self._mark_state_dirty_locked()
 
     def _clear_runtime_experiment_snapshot(self) -> None:

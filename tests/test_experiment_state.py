@@ -241,8 +241,9 @@ class ExperimentStateTests(unittest.TestCase):
         self.assertTrue(state.flush())
         envelope = json.loads(runtime_path.read_text())
         self.assertIn("physical", envelope)
-        self.assertEqual(envelope["application"]["experiment"]["executor"]["state"]["current_frame"], 2)
-        self.assertEqual(read_checkpoint(str(runtime_path))["system_name"], "simulator")
+        saved = read_checkpoint(str(runtime_path))
+        self.assertEqual(saved["executor"]["state"]["current_frame"], 2)
+        self.assertEqual(saved["system_name"], "simulator")
 
 
 if __name__ == "__main__":
