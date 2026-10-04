@@ -20,6 +20,7 @@ from droplogic.utils.advanced_drop.common import (
 from droplogic.utils.advanced_drop.merge import merge
 from droplogic.utils.advanced_drop.splitting import (
     IsometricSplitGeometryError,
+    _calculate_trajectory,
     isometric_split,
     reservoir_extraction,
 )
@@ -35,6 +36,16 @@ from droplogic.utils.advanced_drop.validation import (
 
 MATRIX = np.zeros((128, 128), dtype=np.int32)
 SHAPE_2X2 = {(0, 0), (0, 1), (1, 0), (1, 1)}
+
+
+def test_calculate_trajectory_uses_only_cardinal_steps():
+    trajectory = _calculate_trajectory((10, 20), (7, 16))
+    assert trajectory[0] == (10, 20)
+    assert trajectory[-1] == (7, 16)
+    assert all(
+        (row_a == row_b) != (col_a == col_b)
+        for (row_a, col_a), (row_b, col_b) in zip(trajectory, trajectory[1:])
+    )
 
 
 def make_droplet(droplet_id, origin, shape=SHAPE_2X2, vital_space=2):

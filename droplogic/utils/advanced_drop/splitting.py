@@ -3299,32 +3299,27 @@ def _split_shape_equally(shape: Set[Tuple[int, int]], num_parts: int, dx: int = 
 
 
 def _calculate_trajectory(start_pos: Tuple[int, int], end_pos: Tuple[int, int]) -> List[Tuple[int, int]]:
-    """Calculate discrete step trajectory from start to end position."""
-    sx, sy = start_pos
-    ex, ey = end_pos
+    """Calculate a cardinal (Manhattan) trajectory from start to end.
 
-    # Calculate the differences
-    dx = ex - sx
-    dy = ey - sy
+    Electrode motion cannot move a droplet diagonally.  The previous
+    interpolation used the same frame for row and column changes, which
+    produced diagonal transitions whenever both coordinates changed.  Keep
+    every consecutive pair axis aligned; the row leg is followed by the
+    column leg so the result is deterministic and easy to inspect.
+    """
+    row, col = start_pos
+    target_row, target_col = end_pos
+    trajectory = [(row, col)]
 
-    # If no movement needed, just return start and end
-    if dx == 0 and dy == 0:
-        return [start_pos, end_pos]
+    row_step = 1 if target_row > row else -1
+    while row != target_row:
+        row += row_step
+        trajectory.append((row, col))
 
-    # Calculate number of steps as the maximum of |dx| and |dy|
-    steps = max(abs(dx), abs(dy))
-
-    trajectory = [start_pos]
-
-    for step in range(1, steps + 1):
-        # Interpolate position based on step
-        x = sx + (dx * step) // steps
-        y = sy + (dy * step) // steps
-        trajectory.append((x, y))
-
-    # Ensure end position is included
-    if trajectory[-1] != end_pos:
-        trajectory.append(end_pos)
+    col_step = 1 if target_col > col else -1
+    while col != target_col:
+        col += col_step
+        trajectory.append((row, col))
 
     return trajectory
 
