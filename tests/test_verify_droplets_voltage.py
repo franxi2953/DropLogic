@@ -5,7 +5,10 @@ import json
 
 import pytest
 
-from droplogic.hardware.modules.electrode_matrix.voltage_profiles import enforce_voltage_profile
+from droplogic.hardware.modules.electrode_matrix.voltage_profiles import (
+    enforce_voltage_profile,
+    query_voltage_with_retries,
+)
 from droplogic.base import DropSystem
 from droplogic.utils.advanced_drop.feedback import DropletPositionValidator
 
@@ -107,6 +110,29 @@ def test_voltage_readback_accepts_three_volts(monkeypatch):
     observed = [23, 17] + VERIFY[2:]
     assert enforce_voltage_profile(command, lambda: observed, VERIFY, name="VerifyVoltage", readback_timeout=0) == observed
     command.assert_called_once_with(VERIFY)
+
+
+def test_inquire_voltage_retry_recovers_transient_read_failure(monkeypatch):
+    monkeypatch.setattr(
+        "droplogic.hardware.modules.electrode_matrix.voltage_profiles.time.sleep",
+        lambda seconds: sleeps.append(seconds),
+    )
+    sleeps = []
+    expected = tuple(VERIFY)
+    calls = iter([RuntimeError("InquireVolt failed with code -2"), expected])
+    assert query_voltage_with_retries(lambda: next(calls), retry_delay=0.5) == expected
+    assert sleeps == [0.5]
+
+
+def test_inquire_voltage_retry_raises_persistent_failure(monkeypatch):
+    monkeypatch.setattr(
+        "droplogic.hardware.modules.electrode_matrix.voltage_profiles.time.sleep",
+        lambda seconds: None,
+    )
+    readback = Mock(side_effect=RuntimeError("InquireVolt failed with code -2"))
+    with pytest.raises(RuntimeError, match="InquireVolt failed with code -2"):
+        query_voltage_with_retries(readback, attempts=3, retry_delay=0)
+    assert readback.call_count == 3
 
 
 def test_updated_preset_is_used_on_next_verification(verification):

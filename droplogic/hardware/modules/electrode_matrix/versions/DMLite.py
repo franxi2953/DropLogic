@@ -4,7 +4,10 @@ import platform
 import time
 from pathlib import Path
 
-from ..voltage_profiles import DEFAULT_INITIAL_VOLTAGE_PROFILE
+from ..voltage_profiles import (
+    DEFAULT_INITIAL_VOLTAGE_PROFILE,
+    query_voltage_with_retries,
+)
 from droplogic.utils.logging_config import setup_droplogic_logger
 from droplogic.utils.native_runtime import resolve_dll
 
@@ -306,11 +309,14 @@ class DMLite:
         if microfluidics is None:
             return tuple(self.initialized_voltages)
 
-        values = [ctypes.c_int(index + 1) for index in range(9)]
-        result = microfluidics.InquireVolt(*[ctypes.byref(value) for value in values])
-        if result < 0:
-            raise RuntimeError(f"InquireVolt failed with code {result}")
-        return tuple(value.value for value in values)
+        def read_once():
+            values = [ctypes.c_int(index + 1) for index in range(9)]
+            result = microfluidics.InquireVolt(*[ctypes.byref(value) for value in values])
+            if result < 0:
+                raise RuntimeError(f"InquireVolt failed with code {result}")
+            return tuple(value.value for value in values)
+
+        return query_voltage_with_retries(read_once)
 
     def _helper_initialize(self):
         init_result = microfluidics.InitUSB()

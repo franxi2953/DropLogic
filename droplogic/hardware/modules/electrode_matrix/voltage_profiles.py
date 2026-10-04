@@ -6,6 +6,8 @@ import time
 # present on this matrix and must remain zero or SetVolt/InquireVolt fails.
 DEFAULT_INITIAL_VOLTAGE_PROFILE = (60, 55, 0, 0, 0, 0, 0, 0, 0)
 VOLTAGE_TOLERANCE = 3
+INQUIRE_VOLT_RETRIES = 3
+INQUIRE_VOLT_RETRY_DELAY = 0.25
 VOLTAGE_PRESET_ALIASES = {
     "SteelVoltage": "StillVoltage",
 }
@@ -105,3 +107,29 @@ def enforce_voltage_profile(command, readback, values, *, name, attempts=3,
         f"expected={expected}, observed={last_observed}, tolerance=+/-{tolerance} V, "
         f"last_error={last_error}"
     )
+
+
+def query_voltage_with_retries(readback, *, attempts=INQUIRE_VOLT_RETRIES,
+                               retry_delay=INQUIRE_VOLT_RETRY_DELAY):
+    """Read the complete voltage profile, retrying transient SDK read failures.
+
+    DMLite's ``InquireVolt`` occasionally returns a negative status while the
+    controller is settling after a voltage command.  A retry is safe because
+    this operation is read-only; a persistent failure is still raised so
+    callers cannot continue with an assumed or stale profile.
+    """
+    attempts = max(1, int(attempts))
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            observed = tuple(int(value) for value in readback())
+            if len(observed) != 9:
+                raise ValueError(
+                    f"Expected nine readback channels, got {len(observed)}"
+                )
+            return observed
+        except Exception as exc:
+            last_error = exc
+            if attempt + 1 < attempts:
+                time.sleep(max(0.0, float(retry_delay)))
+    raise last_error
