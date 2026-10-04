@@ -4,6 +4,7 @@ Use this guide for target validation, SIPP failures, swaps, crossings, blockers,
 Distance and workspace policy:
 - Keep targets and routes away from cartridge borders whenever possible, while respecting injection, waste, and explicit edge operations. Use inward parking with enough room for the entire droplet footprint, vital space, and turns.
 - Minimize travelled distance globally and per droplet. Prefer the closest legal target and reuse the current workspace when it satisfies the protocol; avoid needless out-and-back moves or rearrangements for visual symmetry.
+- When a mixture needs a contribution from one reagent, extract or form that contribution as one compact droplet containing the whole requested volume (for example, one 7-electrode droplet), rather than seven one-electrode droplets that are merged later. Then route that single contribution to the mixing area. If several reagent contributions are needed, make one such droplet per reagent and mix those contributions; do not split one reagent into multiple small transport droplets unless the protocol or safe geometry requires it.
 - A stable merged or mixed droplet with more than one and fewer than twenty electrodes is often easier to route as one body. Prefer moving that large product directly over routing multiple small droplets and mixing them later when the protocol permits.
 
 Target and batch discipline:
