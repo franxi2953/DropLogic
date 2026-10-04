@@ -7,7 +7,7 @@ import time
 DEFAULT_INITIAL_VOLTAGE_PROFILE = (60, 55, 0, 0, 0, 0, 0, 0, 0)
 VOLTAGE_TOLERANCE = 3
 VOLTAGE_PRESET_ALIASES = {
-    "StillVoltage": "SteelVoltage",
+    "SteelVoltage": "StillVoltage",
 }
 
 
@@ -54,7 +54,7 @@ def preset_voltage_values(state, name):
         run_values = resolve_initial_voltage_profile((state or {}).get("electrode_matrix", {}))
         defaults = {
             "RunVoltage": run_values,
-            "SteelVoltage": [40, 40] + run_values[2:],
+            "StillVoltage": [40, 40] + run_values[2:],
             "VerifyVoltage": [20, 20] + run_values[2:],
         }
         if name in defaults:
@@ -65,7 +65,7 @@ def preset_voltage_values(state, name):
         raise ValueError(f"Voltage preset {name} must contain exactly nine values")
     if any(isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 255 for value in values):
         raise ValueError(f"Voltage preset {name} values must be integers from 0 to 255")
-    if name in {"RunVoltage", "SteelVoltage", "VerifyVoltage"} and values[2:4] != [0, 0]:
+    if name in {"RunVoltage", "StillVoltage", "VerifyVoltage"} and values[2:4] != [0, 0]:
         raise ValueError(f"Voltage preset {name} must keep V3 and V4 at 0 V")
     # Accept legacy nine-channel config files, but always emit the physical
     # four-channel BoxMini profile so unused SDK compatibility arguments stay 0.
