@@ -10,7 +10,7 @@ from droplogic.base import DropSystem
 from droplogic.utils.advanced_drop.feedback import DropletPositionValidator
 
 RUN = [60, 55, 0, 0, 0, 0, 0, 0, 0]
-STILL = [40, 40, 0, 0, 0, 0, 0, 0, 0]
+VERIFY = [20, 20, 0, 0, 0, 0, 0, 0, 0]
 PREVIOUS = [41, 42, 0, 0, 50, 51, 52, 53, 54]
 
 
@@ -29,7 +29,7 @@ def verification(monkeypatch):
     system = SimpleNamespace(
         electrode_matrix=module,
         state={"presets": {"electrode_matrix": {
-            "RunVoltage": {"values": list(RUN)}, "StillVoltage": {"values": list(STILL)},
+            "RunVoltage": {"values": list(RUN)}, "VerifyVoltage": {"values": list(VERIFY)},
         }}}, advanced_drop=advanced, update_state=update_state, get_queue_status=lambda: {},
     )
     validator = DropletPositionValidator.__new__(DropletPositionValidator)
@@ -50,7 +50,7 @@ def verification(monkeypatch):
 def test_verification_applies_still_before_photo_and_restores_previous_profile(verification):
     validator, events, driver = verification
     assert validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7]) == ({7: True}, {7: None})
-    assert events == [("voltage", STILL), ("sleep", 0.5), ("photo", (7, (10, 11), True, None)), ("voltage", PREVIOUS), ("sleep", 0.5)]
+    assert events == [("voltage", VERIFY), ("sleep", 0.5), ("photo", (7, (10, 11), True, None)), ("voltage", PREVIOUS), ("sleep", 0.5)]
     assert driver.initialized_voltages == PREVIOUS
 
 
@@ -75,7 +75,7 @@ def test_missing_hardware_readback_fails_closed_before_photo(verification):
 def test_restoration_readback_mismatch_reports_voltage_alarm(verification):
     validator, events, driver = verification
     mismatch = [48, 48, 0, 0, 48, 48, 48, 48, 48]
-    query_results = [list(PREVIOUS), list(STILL), *([mismatch] * 3)]
+    query_results = [list(PREVIOUS), list(VERIFY), *([mismatch] * 3)]
     validator.system_context.electrode_matrix._query_voltage = Mock(side_effect=query_results)
     with pytest.raises(RuntimeError, match="Voltage alarm"):
         validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
@@ -89,38 +89,38 @@ def test_out_of_tolerance_prevents_photo_and_reports_alarm(verification):
     with pytest.raises(RuntimeError, match="Voltage alarm"):
         validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
     validator._check_droplet_at_position.assert_not_called()
-    assert events.count(("voltage", STILL)) == 3
+    assert events.count(("voltage", VERIFY)) == 3
 
 
 def test_voltage_readback_retries(monkeypatch):
     monkeypatch.setattr("droplogic.hardware.modules.electrode_matrix.voltage_profiles.time.sleep", lambda _: None)
     command = Mock()
-    expected = list(STILL)
+    expected = list(VERIFY)
     readback = Mock(side_effect=[[50, 50] + expected[2:], expected])
-    assert enforce_voltage_profile(command, readback, expected, name="StillVoltage", readback_timeout=0) == expected
+    assert enforce_voltage_profile(command, readback, expected, name="VerifyVoltage", readback_timeout=0) == expected
     assert command.call_count == 2
 
 
 def test_voltage_readback_accepts_three_volts(monkeypatch):
     monkeypatch.setattr("droplogic.hardware.modules.electrode_matrix.voltage_profiles.time.sleep", lambda _: None)
     command = Mock()
-    observed = [43, 37] + STILL[2:]
-    assert enforce_voltage_profile(command, lambda: observed, STILL, name="StillVoltage", readback_timeout=0) == observed
-    command.assert_called_once_with(STILL)
+    observed = [23, 17] + VERIFY[2:]
+    assert enforce_voltage_profile(command, lambda: observed, VERIFY, name="VerifyVoltage", readback_timeout=0) == observed
+    command.assert_called_once_with(VERIFY)
 
 
 def test_updated_preset_is_used_on_next_verification(verification):
     validator, events, _ = verification
-    validator.system_context.state["presets"]["electrode_matrix"]["StillVoltage"]["values"][0] = 42
+    validator.system_context.state["presets"]["electrode_matrix"]["VerifyVoltage"]["values"][0] = 22
     validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
-    assert events[0] == ("voltage", [42] + STILL[1:])
+    assert events[0] == ("voltage", [22] + VERIFY[1:])
 
 
 def test_legacy_preset_zeros_unsupported_channels(verification):
     validator, events, _ = verification
-    validator.system_context.state["presets"]["electrode_matrix"]["StillVoltage"]["values"][4:] = [55] * 5
+    validator.system_context.state["presets"]["electrode_matrix"]["VerifyVoltage"]["values"][4:] = [55] * 5
     validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
-    assert events[0] == ("voltage", STILL)
+    assert events[0] == ("voltage", VERIFY)
 
 
 def test_refresh_presets_loads_dashboard_edit_without_replacing_runtime_state(tmp_path):
@@ -128,9 +128,9 @@ def test_refresh_presets_loads_dashboard_edit_without_replacing_runtime_state(tm
     system = SimpleNamespace(_state_file=str(path), _state_lock=RLock(), _state={
         "presets": {}, "electrode_matrix": {"matrix": [[1]]},
     })
-    path.write_text(json.dumps({"presets": {"electrode_matrix": {"StillVoltage": {"values": STILL}}}}))
+    path.write_text(json.dumps({"presets": {"electrode_matrix": {"VerifyVoltage": {"values": VERIFY}}}}))
     DropSystem.refresh_presets(system)
-    path.write_text(json.dumps({"presets": {"electrode_matrix": {"StillVoltage": {"values": [42] + STILL[1:]}}}}))
+    path.write_text(json.dumps({"presets": {"electrode_matrix": {"VerifyVoltage": {"values": [22] + VERIFY[1:]}}}}))
     DropSystem.refresh_presets(system)
-    assert system._state["presets"]["electrode_matrix"]["StillVoltage"]["values"][0] == 42
+    assert system._state["presets"]["electrode_matrix"]["VerifyVoltage"]["values"][0] == 22
     assert system._state["electrode_matrix"]["matrix"] == [[1]]

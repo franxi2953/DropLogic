@@ -6,6 +6,14 @@ import time
 # present on this matrix and must remain zero or SetVolt/InquireVolt fails.
 DEFAULT_INITIAL_VOLTAGE_PROFILE = (60, 55, 0, 0, 0, 0, 0, 0, 0)
 VOLTAGE_TOLERANCE = 3
+VOLTAGE_PRESET_ALIASES = {
+    "StillVoltage": "SteelVoltage",
+}
+
+
+def canonical_voltage_preset_name(name):
+    value = str(name or "").strip()
+    return VOLTAGE_PRESET_ALIASES.get(value, value)
 
 
 def with_v3_v4_off(voltage):
@@ -39,13 +47,15 @@ def resolve_initial_voltage_profile(config):
 
 
 def preset_voltage_values(state, name):
+    name = canonical_voltage_preset_name(name)
     presets = (state or {}).get("presets", {}).get("electrode_matrix", {})
     preset = presets.get(name)
     if not isinstance(preset, dict):
         run_values = resolve_initial_voltage_profile((state or {}).get("electrode_matrix", {}))
         defaults = {
             "RunVoltage": run_values,
-            "StillVoltage": [40, 40] + run_values[2:],
+            "SteelVoltage": [40, 40] + run_values[2:],
+            "VerifyVoltage": [20, 20] + run_values[2:],
         }
         if name in defaults:
             return defaults[name]
@@ -55,7 +65,7 @@ def preset_voltage_values(state, name):
         raise ValueError(f"Voltage preset {name} must contain exactly nine values")
     if any(isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 255 for value in values):
         raise ValueError(f"Voltage preset {name} values must be integers from 0 to 255")
-    if name in {"RunVoltage", "StillVoltage"} and values[2:4] != [0, 0]:
+    if name in {"RunVoltage", "SteelVoltage", "VerifyVoltage"} and values[2:4] != [0, 0]:
         raise ValueError(f"Voltage preset {name} must keep V3 and V4 at 0 V")
     # Accept legacy nine-channel config files, but always emit the physical
     # four-channel BoxMini profile so unused SDK compatibility arguments stay 0.

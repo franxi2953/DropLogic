@@ -159,7 +159,7 @@ class DropletPositionValidator:
             if callable(refresh):
                 refresh()
             state = getattr(self.system_context, "state", {}) or {}
-            still_voltage = preset_voltage_values(state, "StillVoltage")
+            verify_voltage = preset_voltage_values(state, "VerifyVoltage")
             # Capture the authoritative hardware profile before changing the board.
             # Verification must return the exact profile that was active, including
             # a profile restored from a saved experiment or edited during a run.
@@ -168,7 +168,7 @@ class DropletPositionValidator:
             self._ensure_brightfield_standard_setup()
             if matrix_module is not None:
                 voltage_change_attempted = True
-                self._apply_matrix_voltage_profile(still_voltage, "StillVoltage")
+                self._apply_matrix_voltage_profile(verify_voltage, "VerifyVoltage")
 
             for droplet_id in droplet_ids:
                 trajectory = plan.droplet_trajectories.get(droplet_id)
