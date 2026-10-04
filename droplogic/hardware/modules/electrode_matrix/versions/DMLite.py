@@ -206,15 +206,14 @@ class DMLite:
 
     def set_voltage(self, voltage):
         voltage_values = self._normalize_voltage(voltage)
-        self.voltage = voltage_values[0]
-        self.initialized_voltages = voltage_values
-
         if microfluidics is None:
-            return True
+            raise RuntimeError("DMLite SDK is unavailable")
 
         result = microfluidics.SetVolt(*voltage_values)
         if result != 0:
             raise RuntimeError(f"SetVolt failed with code {result}")
+        self.voltage = voltage_values[0]
+        self.initialized_voltages = voltage_values
         if self.debug:
             self.logger.info("DMLite voltage set to %s", voltage_values)
         return True

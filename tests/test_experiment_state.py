@@ -126,7 +126,7 @@ class ExperimentStateTests(unittest.TestCase):
         new.system_name = "boxmini"
         new.restore_latest_experiment()
         new.system.update_state.assert_any_call(
-            "electrode_matrix.voltage", [60, 55, 0, 0, 55, 55, 55, 55, 55]
+            "electrode_matrix.voltage", [60, 55, 0, 0, 0, 0, 0, 0, 0]
         )
 
     def test_failed_command_preserves_saved_state_and_does_not_claim_restore(self):

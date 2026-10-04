@@ -1,7 +1,10 @@
 import time
 
 
-DEFAULT_INITIAL_VOLTAGE_PROFILE = (60, 55, 0, 0, 55, 55, 55, 55, 55)
+# The BoxMini controller exposes four usable voltage channels.  The native
+# SDK accepts nine arguments for compatibility, but channels 5-9 are not
+# present on this matrix and must remain zero or SetVolt/InquireVolt fails.
+DEFAULT_INITIAL_VOLTAGE_PROFILE = (60, 55, 0, 0, 0, 0, 0, 0, 0)
 VOLTAGE_TOLERANCE = 3
 
 
@@ -16,6 +19,7 @@ def with_v3_v4_off(voltage):
         elif len(values) != 9:
             raise ValueError("Matrix voltage profile must have 4 or 9 channels")
     values[2:4] = [0, 0]
+    values[4:] = [0] * 5
     return values
 
 
@@ -53,7 +57,9 @@ def preset_voltage_values(state, name):
         raise ValueError(f"Voltage preset {name} values must be integers from 0 to 255")
     if name in {"RunVoltage", "StillVoltage"} and values[2:4] != [0, 0]:
         raise ValueError(f"Voltage preset {name} must keep V3 and V4 at 0 V")
-    return list(values)
+    # Accept legacy nine-channel config files, but always emit the physical
+    # four-channel BoxMini profile so unused SDK compatibility arguments stay 0.
+    return with_v3_v4_off(values)
 
 
 def enforce_voltage_profile(command, readback, values, *, name, attempts=3,

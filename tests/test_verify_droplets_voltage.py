@@ -9,8 +9,8 @@ from droplogic.hardware.modules.electrode_matrix.voltage_profiles import enforce
 from droplogic.base import DropSystem
 from droplogic.utils.advanced_drop.feedback import DropletPositionValidator
 
-RUN = [60, 55, 0, 0, 55, 55, 55, 55, 55]
-STILL = [40, 40, 0, 0, 55, 55, 55, 55, 55]
+RUN = [60, 55, 0, 0, 0, 0, 0, 0, 0]
+STILL = [40, 40, 0, 0, 0, 0, 0, 0, 0]
 PREVIOUS = [41, 42, 0, 0, 50, 51, 52, 53, 54]
 
 
@@ -114,6 +114,13 @@ def test_updated_preset_is_used_on_next_verification(verification):
     validator.system_context.state["presets"]["electrode_matrix"]["StillVoltage"]["values"][0] = 42
     validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
     assert events[0] == ("voltage", [42] + STILL[1:])
+
+
+def test_legacy_preset_zeros_unsupported_channels(verification):
+    validator, events, _ = verification
+    validator.system_context.state["presets"]["electrode_matrix"]["StillVoltage"]["values"][4:] = [55] * 5
+    validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
+    assert events[0] == ("voltage", STILL)
 
 
 def test_refresh_presets_loads_dashboard_edit_without_replacing_runtime_state(tmp_path):

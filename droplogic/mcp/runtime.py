@@ -1831,6 +1831,11 @@ class DropLogicMCPRuntime:
         elif len(voltage_values) != 9:
             raise DropLogicMCPError("values must contain 1, 4, or 9 voltage values.")
         voltage_values = [max(0, min(255, int(value))) for value in voltage_values]
+        if self.system_name in {"boxmini", "dmlite"} and any(voltage_values[4:]):
+            raise DropLogicMCPError(
+                "This DMLite matrix has only V1-V4; V5-V9 must be 0. "
+                "Use a four-value profile or a nine-value profile ending in five zeros."
+            )
 
         observed = self._enforce_matrix_voltage(voltage_values, "manual voltage")
         return {
