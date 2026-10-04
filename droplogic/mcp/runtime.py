@@ -1035,7 +1035,8 @@ class DropLogicMCPRuntime:
                 self._experiment_state.stop()
             except Exception:
                 pass
-        self._experiment_state = LatestExperiment(self.config_file)
+        owner = self.system if hasattr(self.system, "_runtime_state_file") else None
+        self._experiment_state = LatestExperiment(self.config_file, runtime_state_owner=owner)
         self._experiment_restore_error = None
 
     def _automatic_experiment_snapshot(self):
@@ -1161,11 +1162,19 @@ class DropLogicMCPRuntime:
     def restore_latest_experiment(self) -> Dict[str, Any]:
         """Restore the durable plan and droplets into the live AdvancedDrop runtime."""
         self.require_system()
-        state = self._experiment_state or LatestExperiment(self.config_file)
+        owner = self.require_system()
+        if not hasattr(owner, "_runtime_state_file"):
+            owner = None
+        state = self._experiment_state or LatestExperiment(self.config_file, runtime_state_owner=owner)
         self._experiment_state = state
         if not state.restore_required:
             return {"ok": False, "reason": "no_saved_experiment", "experiment_state": self.experiment_state_status()}
-        payload = read_checkpoint(state.path)
+        if state._runtime_state_owner is not None:
+            payload = state._runtime_state_owner._runtime_experiment_snapshot()
+        else:
+            payload = read_checkpoint(state.path)
+        if payload is None:
+            raise DropLogicMCPError("Saved experiment payload is missing from the unified runtime state.")
         return self._restore_checkpoint_payload(payload, restore_hardware=True)
 
     def save_runtime_checkpoint(self, output_path: str) -> Dict[str, Any]:

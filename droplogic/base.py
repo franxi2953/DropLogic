@@ -41,6 +41,8 @@ class DropSystem(ABC):
     """Base class for all DropSystem hardware systems with queue-based hardware processing."""
 
     RUNTIME_PERSISTENT_PATHS = {"electrode_matrix.matrix"}
+    RUNTIME_STATE_FORMAT = "droplogic-runtime-state"
+    RUNTIME_STATE_VERSION = 2
     
     def __init__(self, name="test", state_file="config.json", log_level=logging.INFO):
         self._name = name
@@ -129,19 +131,40 @@ class DropSystem(ABC):
         return runtime_state_path(config_file)
 
     def _load_runtime_state(self, runtime_state_file: Optional[str]) -> Dict[str, Any]:
-        """Load persisted runtime state from the local sidecar file."""
+        """Load the unified runtime envelope, migrating the old matrix-only shape."""
+        empty = {
+            "format": self.RUNTIME_STATE_FORMAT,
+            "version": self.RUNTIME_STATE_VERSION,
+            "system": self._name,
+            "updated_at": None,
+            "physical": {},
+            "application": {},
+        }
         if not runtime_state_file or not os.path.exists(runtime_state_file):
-            return {}
+            return empty
         try:
             with open(runtime_state_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
+                if data.get("format") == self.RUNTIME_STATE_FORMAT:
+                    data.setdefault("physical", {})
+                    data.setdefault("application", {})
+                    data.setdefault("version", self.RUNTIME_STATE_VERSION)
+                    return data
+                # Legacy runtime files stored electrode_matrix at the root.
+                # Keep them readable and move that data under the unified
+                # physical section on the next atomic save.
+                legacy_matrix = data.get("electrode_matrix")
+                empty["system"] = data.get("system", self._name)
+                empty["updated_at"] = data.get("updated_at")
+                if isinstance(legacy_matrix, dict):
+                    empty["physical"]["electrode_matrix"] = legacy_matrix
                 self.logger.info("Loaded runtime state from %s", runtime_state_file)
-                return data
+                return empty
             self.logger.warning("Ignoring non-object runtime state in %s", runtime_state_file)
         except Exception as e:
             self.logger.warning("Could not load runtime state from %s: %s", runtime_state_file, e)
-        return {}
+        return empty
 
     def _setup_state_persistence(self, enabled: bool = False):
         """Configure optional runtime-state persistence."""
@@ -198,24 +221,26 @@ class DropSystem(ABC):
     def flush_state(self):
         """Write the latest dirty runtime-state snapshot using an atomic replace."""
         if not getattr(self, "_state_persistence_enabled", False):
-            return
+            return False
 
         with self._state_write_lock:
             with self._state_lock:
                 version = self._state_save_version
                 if version == self._state_saved_version:
-                    return
+                    return True
                 snapshot = copy.deepcopy(self._runtime_state)
                 if not snapshot:
                     self._state_saved_version = version
-                    return
+                    return True
 
             try:
                 self._write_state_snapshot(self._json_safe(snapshot))
                 self._state_saved_version = version
+                return True
             except Exception as e:
                 self.logger.error(f"Could not save runtime state to {self._runtime_state_file}: {e}")
                 self._state_save_event.set()
+                return False
 
     def _write_state_snapshot(self, snapshot: Dict[str, Any]):
         state_path = os.path.abspath(self._runtime_state_file)
@@ -276,6 +301,7 @@ class DropSystem(ABC):
     def _runtime_matrix_candidate(self):
         runtime_matrix = (
             self._runtime_state
+            .get("physical", {})
             .get("electrode_matrix", {})
             .get("matrix")
         )
@@ -314,14 +340,47 @@ class DropSystem(ABC):
 
             rows, columns = matrix_array.shape
             with self._state_lock:
-                self._runtime_state["version"] = 1
+                self._runtime_state["format"] = self.RUNTIME_STATE_FORMAT
+                self._runtime_state["version"] = self.RUNTIME_STATE_VERSION
                 self._runtime_state["system"] = self._name
                 self._runtime_state["updated_at"] = time.time()
-                matrix_state = self._runtime_state.setdefault("electrode_matrix", {})
+                physical = self._runtime_state.setdefault("physical", {})
+                matrix_state = physical.setdefault("electrode_matrix", {})
                 matrix_state["rows"] = int(rows)
                 matrix_state["columns"] = int(columns)
                 matrix_state["matrix"] = matrix_array.tolist()
                 self._mark_state_dirty_locked()
+
+    def _runtime_experiment_snapshot(self):
+        """Return the latest application snapshot from the unified store."""
+        with self._state_lock:
+            value = self._runtime_state.get("application", {}).get("experiment")
+            return copy.deepcopy(value) if isinstance(value, dict) else None
+
+    def _runtime_experiment_reset_recorded(self) -> bool:
+        with self._state_lock:
+            return "experiment_reset_at" in self._runtime_state.get("application", {})
+
+    def _record_runtime_experiment_snapshot(self, payload: Dict[str, Any]) -> None:
+        """Persist the plan/executor snapshot through the same state writer as hardware."""
+        if not isinstance(payload, dict):
+            raise ValueError("Runtime experiment snapshot must be an object")
+        with self._state_lock:
+            self._runtime_state["format"] = self.RUNTIME_STATE_FORMAT
+            self._runtime_state["version"] = self.RUNTIME_STATE_VERSION
+            self._runtime_state["system"] = self._name
+            self._runtime_state["updated_at"] = time.time()
+            application = self._runtime_state.setdefault("application", {})
+            application["experiment"] = copy.deepcopy(payload)
+            self._mark_state_dirty_locked()
+
+    def _clear_runtime_experiment_snapshot(self) -> None:
+        with self._state_lock:
+            application = self._runtime_state.setdefault("application", {})
+            application.pop("experiment", None)
+            application["experiment_reset_at"] = time.time()
+            self._runtime_state["updated_at"] = time.time()
+            self._mark_state_dirty_locked()
 
     def _values_equal(self, a: Any, b: Any) -> bool:
         """Compare possibly numpy-backed state values."""

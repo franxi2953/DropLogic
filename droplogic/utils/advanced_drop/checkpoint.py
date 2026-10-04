@@ -106,6 +106,16 @@ def write_checkpoint(path, payload):
 def read_checkpoint(path):
     from droplogic.output_paths import output_path
     path = output_path("plans", path)
+    # The live runtime now stores the experiment payload in the same atomic
+    # JSON sidecar as physical state. Keep this reader compatible for tools and
+    # older callers that still pass the canonical runtime-state path.
+    if str(path).endswith(".runtime-state.json"):
+        with open(path, "r", encoding="utf-8") as handle:
+            envelope = json.load(handle)
+        payload = (envelope.get("application") or {}).get("experiment")
+        if payload is None:
+            raise ValueError("Unified runtime state has no saved experiment")
+        return payload
     with gzip.open(path, "rt", encoding="utf-8") as handle:
         payload = json.load(handle)
     if payload.get("format") != "droplogic-runtime" or payload.get("version") != 1:

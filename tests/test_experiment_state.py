@@ -1,4 +1,5 @@
 import copy
+import json
 import tempfile
 import threading
 import unittest
@@ -211,6 +212,37 @@ class ExperimentStateTests(unittest.TestCase):
         self.assertTrue(state.restore_required)
         self.assertFalse(state.flush())
         self.assertEqual(path.read_bytes(), b"incomplete")
+
+    def test_live_experiment_and_physical_matrix_share_unified_runtime_state(self):
+        runtime_path = Path(self.config).with_name("config.runtime-state.json")
+        owner = SimpleNamespace(
+            _runtime_state_file=str(runtime_path),
+            _runtime_state={
+                "format": "droplogic-runtime-state",
+                "version": 2,
+                "physical": {"electrode_matrix": {"matrix": {"shape": [2, 2], "cells": [[0, 0, 1]]}}},
+                "application": {},
+            },
+        )
+        owner._runtime_experiment_snapshot = lambda: owner._runtime_state["application"].get("experiment")
+
+        def record(payload):
+            owner._runtime_state["application"]["experiment"] = copy.deepcopy(payload)
+
+        owner._record_runtime_experiment_snapshot = record
+        owner.flush_state = lambda: runtime_path.write_text(json.dumps(owner._runtime_state)) or True
+        payload = {
+            "format": "droplogic-runtime", "version": 1, "created_at": "now",
+            "system_name": "simulator", "executor": {"state": {"current_frame": 2}},
+            "droplets": [], "plan": {"frame_count": 0},
+        }
+        state = LatestExperiment(self.config, runtime_state_owner=owner)
+        state._snapshot = lambda: copy.deepcopy(payload)
+        self.assertTrue(state.flush())
+        envelope = json.loads(runtime_path.read_text())
+        self.assertIn("physical", envelope)
+        self.assertEqual(envelope["application"]["experiment"]["executor"]["state"]["current_frame"], 2)
+        self.assertEqual(read_checkpoint(str(runtime_path))["system_name"], "simulator")
 
 
 if __name__ == "__main__":

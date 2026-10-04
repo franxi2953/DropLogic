@@ -10,20 +10,52 @@ from .checkpoint import read_checkpoint, write_checkpoint
 
 
 class LatestExperiment:
-    def __init__(self, config_file):
+    def __init__(self, config_file, runtime_state_owner=None):
         from droplogic.output_paths import persistent_state_path
-        self.path = persistent_state_path(config_file, ".experiment.json.gz")
+        self._runtime_state_owner = runtime_state_owner
+        self._legacy_path = persistent_state_path(config_file, ".experiment.json.gz")
+        self.path = (
+            runtime_state_owner._runtime_state_file
+            if runtime_state_owner is not None
+            else self._legacy_path
+        )
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread = None
         self._snapshot = None
         self._summary = {}
-        self.restore_required = os.path.exists(self.path)
+        self.restore_required = bool(
+            runtime_state_owner is not None and runtime_state_owner._runtime_experiment_snapshot()
+        ) or (
+            os.path.exists(self._legacy_path)
+            and not (
+                runtime_state_owner is not None
+                and runtime_state_owner._runtime_experiment_reset_recorded()
+            )
+        )
         self.error = None
         self.experiment_id = uuid.uuid4().hex
-        if self.restore_required:
+        payload = None
+        if runtime_state_owner is not None:
+            payload = runtime_state_owner._runtime_experiment_snapshot()
+        if (payload is None and os.path.exists(self._legacy_path)
+                and not (runtime_state_owner is not None
+                         and runtime_state_owner._runtime_experiment_reset_recorded())):
             try:
-                self._remember(read_checkpoint(self.path))
+                payload = read_checkpoint(self._legacy_path)
+            except Exception as exc:
+                self.error = f"Saved experiment cannot be read: {exc}"
+        if payload is not None:
+            try:
+                self._remember(payload)
+                self.restore_required = True
+                # Migrate a legacy compressed checkpoint into the unified
+                # atomic runtime envelope before exposing it to restore.
+                if (runtime_state_owner is not None
+                        and runtime_state_owner._runtime_experiment_snapshot() is None):
+                    runtime_state_owner._record_runtime_experiment_snapshot(payload)
+                    if not runtime_state_owner.flush_state():
+                        raise OSError("Legacy experiment migration could not be saved")
             except Exception as exc:
                 self.error = f"Saved experiment cannot be read: {exc}"
 
@@ -72,7 +104,12 @@ class LatestExperiment:
                     return False
                 payload["experiment_id"] = self.experiment_id
                 payload["saved_by"] = {"actor": "dashboard", "source": "droplogic_automatic_persistence"}
-                write_checkpoint(self.path, payload)
+                if self._runtime_state_owner is not None:
+                    self._runtime_state_owner._record_runtime_experiment_snapshot(payload)
+                    if not self._runtime_state_owner.flush_state():
+                        raise OSError("Unified runtime state write failed")
+                else:
+                    write_checkpoint(self.path, payload)
                 self._remember(payload)
                 self.error = None
                 return True
@@ -85,14 +122,29 @@ class LatestExperiment:
             self._remember(payload)
             self.restore_required = False
             self.error = None
+            if self._runtime_state_owner is not None:
+                self._runtime_state_owner._record_runtime_experiment_snapshot(payload)
+                if not self._runtime_state_owner.flush_state():
+                    raise OSError("Unified runtime state write failed after restoration")
 
     def start_new(self):
         with self._lock:
-            if os.path.exists(self.path):
+            previous = self._runtime_state_owner._runtime_experiment_snapshot() \
+                if self._runtime_state_owner is not None else None
+            if previous is None and os.path.exists(self._legacy_path):
+                try:
+                    previous = read_checkpoint(self._legacy_path)
+                except Exception:
+                    previous = None
+            if previous is not None:
                 # Explicit all-off initialization starts a new experiment;
                 # preserve the previous one as a separate recovery artifact.
-                previous = self.path + f".{time.time_ns()}.previous"
-                os.replace(self.path, previous)
+                previous_path = self._legacy_path + f".{time.time_ns()}.previous"
+                write_checkpoint(previous_path, previous)
+            if self._runtime_state_owner is not None:
+                self._runtime_state_owner._clear_runtime_experiment_snapshot()
+                if not self._runtime_state_owner.flush_state():
+                    raise OSError("Unified runtime state reset could not be saved")
             self._summary = {}
             self.experiment_id = uuid.uuid4().hex
             self.restore_required = False
