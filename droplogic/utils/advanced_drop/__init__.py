@@ -1718,7 +1718,14 @@ class AdvancedDrop:
                 if parent_droplet is not None:
                     parent_droplet.verified = verified
 
-    def verify_droplets(self, frame_idx, droplet_ids=None, save_frames_path=None, debug=False):
+    def verify_droplets(
+        self,
+        frame_idx,
+        droplet_ids=None,
+        save_frames_path=None,
+        debug=False,
+        verify_voltage=None,
+    ):
         """
         Verify current droplet positions for the stored plan using computer vision or debug mode.
 
@@ -1778,6 +1785,7 @@ class AdvancedDrop:
             droplet_ids=droplet_ids,
             move_stage=True,
             save_frames_path=save_frames_path,
+            verify_voltage=verify_voltage,
         )
         validation_results = result[0] if isinstance(result, (tuple, list)) and result else result
         self._apply_droplet_verification(validation_results)

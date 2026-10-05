@@ -6667,6 +6667,7 @@ class DropLogicMCPRuntime:
         droplet_ids: Optional[List[int]] = None,
         save_frames_path: Optional[str] = None,
         debug: bool = False,
+        verify_voltage: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Run AdvancedDrop droplet verification."""
         refresh = getattr(self.require_system(), "refresh_presets", None)
@@ -6683,6 +6684,7 @@ class DropLogicMCPRuntime:
             droplet_ids=droplet_ids,
             save_frames_path=save_frames_path,
             debug=debug,
+            verify_voltage=verify_voltage,
         )
         validation_results = None
         frame_files = None

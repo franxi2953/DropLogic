@@ -127,7 +127,8 @@ class DropletPositionValidator:
                             frame_idx: int = 0,
                             droplet_ids: Optional[List[int]] = None,
                             move_stage: bool = True,
-                            save_frames_path: Optional[str] = None) -> Tuple[Dict[int, bool], Dict[int, Optional[str]]]:
+                            save_frames_path: Optional[str] = None,
+                            verify_voltage: Optional[bool] = None) -> Tuple[Dict[int, bool], Dict[int, Optional[str]]]:
         """
         """
         # Always use the bound DropSystem's advanced_drop plan and droplets
@@ -146,6 +147,7 @@ class DropletPositionValidator:
         results = {}
         frame_files = {}
         self.last_stage_movements = []
+        voltage_required = self._should_apply_verify_voltage(droplet_ids, verify_voltage)
 
         if save_frames_path:
             from droplogic.output_paths import output_path
@@ -154,7 +156,7 @@ class DropletPositionValidator:
         matrix_module = getattr(self.system_context, "electrode_matrix", None)
         voltage_change_attempted = False
         original_voltage = None
-        if matrix_module is not None:
+        if matrix_module is not None and voltage_required:
             refresh = getattr(self.system_context, "refresh_presets", None)
             if callable(refresh):
                 refresh()
@@ -164,7 +166,7 @@ class DropletPositionValidator:
             original_voltage = self._snapshot_matrix_voltage_profile()
         try:
             self._ensure_brightfield_standard_setup()
-            if matrix_module is not None:
+            if matrix_module is not None and voltage_required:
                 voltage_change_attempted = True
                 self._apply_matrix_voltage_profile(verify_voltage, "VerifyVoltage")
 
@@ -208,6 +210,33 @@ class DropletPositionValidator:
                 self._restore_brightfield_standard_setup(original_settings)
 
         return results, frame_files
+
+    def _should_apply_verify_voltage(
+        self, droplet_ids: List[int], verify_voltage: Optional[bool]
+    ) -> bool:
+        """Use VerifyVoltage only when requested or when shape needs it."""
+        if verify_voltage is not None:
+            return bool(verify_voltage)
+        droplets = self.droplets
+        get_droplet = getattr(droplets, "get_droplet", None)
+        for raw_id in droplet_ids:
+            droplet = get_droplet(raw_id) if callable(get_droplet) else next(
+                (item for item in (droplets or []) if getattr(item, "id", None) == raw_id),
+                None,
+            )
+            shape = getattr(droplet, "shape", None) if droplet is not None else None
+            if not shape:
+                return True
+            try:
+                cells = {(int(row), int(col)) for row, col in shape}
+                height = max(row for row, _ in cells) - min(row for row, _ in cells) + 1
+                width = max(col for _, col in cells) - min(col for _, col in cells) + 1
+                is_full_rectangle = len(cells) == height * width
+            except (TypeError, ValueError):
+                return True
+            if not (is_full_rectangle and height == width):
+                return True
+        return False
 
     # The validator is intentionally bound to the parent advanced_drop plan; external plan-setting
     # methods have been removed to avoid accidental validation of unrelated plans.

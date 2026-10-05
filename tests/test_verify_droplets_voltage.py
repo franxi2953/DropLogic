@@ -65,6 +65,36 @@ def test_verification_applies_verify_before_photo_and_restores_commanded_profile
     assert driver.initialized_voltages == PREVIOUS
 
 
+def test_square_droplet_skips_verify_voltage_in_auto_mode(verification):
+    validator, events, driver = verification
+    validator.advanced_drop.droplets = [
+        SimpleNamespace(id=7, shape={(0, 0), (0, 1), (1, 0), (1, 1)})
+    ]
+    assert validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7]) == ({7: True}, {7: None})
+    assert [value for kind, value in events if kind == "voltage"] == []
+    assert driver.initialized_voltages == PREVIOUS
+
+
+def test_non_square_droplet_uses_verify_voltage_in_auto_mode(verification):
+    validator, events, driver = verification
+    validator.advanced_drop.droplets = [
+        SimpleNamespace(id=7, shape={(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)})
+    ]
+    assert validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7]) == ({7: True}, {7: None})
+    assert [value for kind, value in events if kind == "voltage"] == [VERIFY, PREVIOUS]
+    assert driver.initialized_voltages == PREVIOUS
+
+
+def test_verify_voltage_explicit_override_wins_over_shape(verification):
+    validator, events, _ = verification
+    validator.advanced_drop.droplets = [SimpleNamespace(id=7, shape={(0, 0), (0, 1), (1, 0), (1, 1)})]
+    validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7], verify_voltage=True)
+    assert [value for kind, value in events if kind == "voltage"] == [VERIFY, PREVIOUS]
+    events.clear()
+    validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7], verify_voltage=False)
+    assert [value for kind, value in events if kind == "voltage"] == []
+
+
 def test_verification_does_not_send_measured_run_voltage_as_target(verification):
     validator, events, driver = verification
     driver.initialized_voltages = list(RUN)

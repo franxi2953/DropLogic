@@ -1214,6 +1214,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         droplet_ids: Optional[List[int]] = None,
         save_frames_path: Optional[str] = None,
         debug: bool = False,
+        verify_voltage: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Verify droplet positions for a plan frame.
 
@@ -1221,7 +1222,11 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         droplet; failed checks without saved frames should be treated as
         inconclusive during real BoxMini operation. Relative save_frames_path
         values are saved under the managed DropLogic capture directory. The
-        real matrix applies the current whole-board VerifyVoltage preset while
+        By default, the matrix applies VerifyVoltage only for non-square or
+        irregular footprints; square footprints such as 1x1, 2x2, and 3x3
+        keep the commanded voltage. Pass verify_voltage=true or false to
+        override this shape-aware choice. When enabled, the matrix applies the
+        current whole-board VerifyVoltage preset while
         electrodes remain stationary, confirms readback within +/-3 V, then
         restores and confirms the previous commanded profile (not the measured
         readback, which can differ by 1-2 V) that was active before
@@ -1238,6 +1243,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             droplet_ids=droplet_ids,
             save_frames_path=save_frames_path,
             debug=debug,
+            verify_voltage=verify_voltage,
         )
 
     @mcp.tool()
