@@ -423,6 +423,155 @@ class SIPPPlanner:
 
 # ---------- external API ----------
 
+DEFAULT_TRANSPORT_CHECKPOINT_DISTANCE = 10
+
+
+def transport_checkpoint_schedule(
+    plan: DropletPlan,
+    droplet_ids: Optional[List[int]] = None,
+    checkpoint_distance: int = DEFAULT_TRANSPORT_CHECKPOINT_DISTANCE,
+    include_initial: bool = True,
+    include_final: bool = True,
+    start_frame: int = 0,
+) -> Dict:
+    """Recommend global verification stops using actual Manhattan electrode travel.
+
+    Read-only: does not install breakpoints, execute, verify, or rewind droplets.
+    Waiting frames contribute zero distance. Inactive frames do not contribute;
+    a droplet that is consumed is checked at its last active frame, before merge.
+    Frame numbers are zero-based indexes in this exact plan.
+    """
+    def integer(value, label):
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{label} must be an integer.") from exc
+        if isinstance(value, (bool, np.bool_)) or parsed != value:
+            raise ValueError(f"{label} must be an integer.")
+        return parsed
+
+    distance = integer(checkpoint_distance, "checkpoint_distance")
+    if distance < 1:
+        raise ValueError("checkpoint_distance must be at least 1 electrode step.")
+    frame_count = len(plan.frames)
+    if not frame_count:
+        raise ValueError("The current plan has no frames for transport checkpoints.")
+    start = integer(start_frame, "start_frame")
+    if not 0 <= start < frame_count:
+        raise ValueError("start_frame must index an existing plan frame.")
+    trajectories = {int(key): value for key, value in plan.droplet_trajectories.items()}
+    selected = sorted(trajectories) if droplet_ids is None else sorted({integer(value, "droplet_ids") for value in droplet_ids})
+    missing = [value for value in selected if value not in trajectories or (trajectories[value] is None or not len(trajectories[value]))]
+    if missing:
+        raise ValueError(f"No trajectory is available for droplet IDs: {missing}.")
+    if not selected:
+        raise ValueError("No droplet trajectories are available for transport checkpoints.")
+    active_frames = getattr(plan, "active_droplets_per_frame", None) or []
+    checkpoints = {}
+    totals = {}
+    destinations = {}
+    max_steps = {}
+
+    def add(frame, droplet_id, point, travelled, reason):
+        entry = checkpoints.setdefault(frame, {"positions": {}, "distances": {}, "reasons": set()})
+        entry["positions"][str(droplet_id)] = list(point)
+        entry["distances"][str(droplet_id)] = travelled
+        entry["reasons"].add(reason)
+
+    for droplet_id in selected:
+        trajectory = trajectories[droplet_id]
+        previous = None
+        previous_frame = None
+        travelled = 0
+        since_check = 0
+        last_point = None
+        max_step = 0
+        for frame in range(start, frame_count):
+            # Preserve frame alignment: never discard a malformed/None point.
+            active = not active_frames or frame >= len(active_frames) or droplet_id in (active_frames[frame] or [])
+            if not active:
+                if previous is not None and include_final:
+                    add(previous_frame, droplet_id, previous, travelled, "final")
+                previous = None
+                since_check = 0
+                continue
+            raw_point = trajectory[min(frame, len(trajectory) - 1)]
+            if not isinstance(raw_point, (list, tuple, np.ndarray)) or len(raw_point) < 2:
+                raise ValueError(f"No valid position for active droplet {droplet_id} at frame {frame}.")
+            point = (integer(raw_point[0], "row"), integer(raw_point[1], "column"))
+            if previous is None:
+                if include_initial:
+                    add(frame, droplet_id, point, travelled, "initial" if frame == start else "activation")
+            else:
+                step = abs(point[0] - previous[0]) + abs(point[1] - previous[1])
+                max_step = max(max_step, step)
+                travelled += step
+                since_check += step
+                if since_check >= distance:
+                    add(frame, droplet_id, point, travelled, "distance")
+                    since_check = 0
+            previous, previous_frame, last_point = point, frame, point
+        if previous is not None and include_final:
+            add(previous_frame, droplet_id, previous, travelled, "final")
+        totals[str(droplet_id)] = travelled
+        max_steps[str(droplet_id)] = max_step
+        if last_point is not None:
+            destinations[str(droplet_id)] = list(last_point)
+
+    result = [{
+        "frame_number": frame,
+        "droplet_ids": sorted(int(key) for key in entry["positions"]),
+        "expected_positions": entry["positions"],
+        "distance_travelled": entry["distances"],
+        "reasons": sorted(entry["reasons"]),
+    } for frame, entry in sorted(checkpoints.items())]
+    return {
+        "ok": True, "frame_count": frame_count, "start_frame": start,
+        "droplet_ids": selected, "checkpoint_distance": distance,
+        "destination_positions": destinations, "distance_travelled": totals,
+        "max_step_distance": max_steps,
+        "checkpoint_count": len(result), "checkpoints": result,
+        "next": (
+            "Execute checkpoint frames with execute_segment_to_breakpoint, then verify the listed "
+            "droplet IDs at that frame before continuing (use visual inspection for footprints "
+            "outside verify_droplets detection limits). All droplets pause together. If a droplet "
+            "is missing, stop, visually locate it and recover only that droplet while holding "
+            "the others; do not rewind the global plan. Refresh this schedule after replanning. "
+            "Verify an already-applied initial frame without replaying it. "
+            "Transitions larger than checkpoint_distance cannot be subdivided by a breakpoint; "
+            "replan them into cardinal unit steps."
+        ),
+    }
+
+
+def transport_warnings(plan: DropletPlan) -> List[Dict]:
+    """Compact advisories for just this move; keep the DropletPlan return contract."""
+    if not plan.frames or not plan.droplet_trajectories:
+        return []
+    schedule = transport_checkpoint_schedule(plan, include_initial=False, include_final=False)
+    long_moves = [{"droplet_id": int(key), "distance": distance}
+                  for key, distance in schedule["distance_travelled"].items()
+                  if distance > DEFAULT_TRANSPORT_CHECKPOINT_DISTANCE]
+    if not long_moves:
+        return []
+    return [{
+        "code": "long_transport", "severity": "warning",
+        "droplets": long_moves,
+        "recommended_checkpoint_distance": DEFAULT_TRANSPORT_CHECKPOINT_DISTANCE,
+        "recommended_tool": "transport_checkpoint_schedule",
+        "recommended_arguments": {
+            "droplet_ids": [item["droplet_id"] for item in long_moves],
+            "checkpoint_distance": DEFAULT_TRANSPORT_CHECKPOINT_DISTANCE,
+        },
+        "message": (
+            "Long transport: verify after at most 10 travelled electrode steps, or 5 for "
+            "fragile one-electrode droplets or previously failing routes. Get exact global "
+            "stop frames with transport_checkpoint_schedule before execution. Checkpoints "
+            "are advisory and must be executed/verified explicitly; they are not automatic recovery."
+        ),
+    }]
+
+
 def move(
     droplets: List[Droplet],
     matrix: np.ndarray,
@@ -782,5 +931,9 @@ def move(
             handler.flush()
         if hasattr(handler, 'close'):
             handler.close()
+
+    new_plan.transport_warnings = transport_warnings(new_plan)
+    for warning in new_plan.transport_warnings:
+        logger.warning("%s Droplets: %s", warning["message"], warning["droplets"])
 
     return new_plan

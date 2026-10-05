@@ -1023,7 +1023,12 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         allow_long_sync: bool = False,
         options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Plan movement for current droplet targets; real hardware rejects oversized active batches."""
+        """Plan targets; warns on actual transport longer than 10 electrode steps.
+
+        Use transport_checkpoint_schedule before executing warned routes. Stops
+        are advisory, not automatically armed. Real hardware rejects oversized
+        active batches.
+        """
         return _runtime_call(
             runtime.plan_move,
             mode=mode,
@@ -1538,6 +1543,28 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
     def clear_breakpoints() -> Dict[str, Any]:
         """Clear all PlanExecutor breakpoints."""
         return _runtime_call(runtime.clear_breakpoints)
+
+    @mcp.tool()
+    def transport_checkpoint_schedule(
+        droplet_ids: Optional[List[int]] = None, checkpoint_distance: int = 10,
+        include_initial: bool = True, include_final: bool = True,
+        start_frame: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Read-only verification stops for actual droplet transport distance.
+
+        Default: remaining execution, checking each 10 travelled electrodes (5 for
+        fragile one-electrode droplets/failing routes). Returns zero-based global
+        frame indexes and IDs/positions to verify. All droplets pause together.
+        Execute each stop with execute_segment_to_breakpoint, then verify before
+        continuing; visually inspect droplets outside detection limits. Do not
+        rewind the entire plan to recover one droplet. Already-applied initial
+        frames need verification only, not replay. Refresh after replanning.
+        """
+        return _runtime_call(
+            runtime.transport_checkpoint_schedule, droplet_ids=droplet_ids,
+            checkpoint_distance=checkpoint_distance, include_initial=include_initial,
+            include_final=include_final, start_frame=start_frame,
+        )
 
     @mcp.tool()
     def executor_frame_history(limit: int = 1000) -> Dict[str, Any]:

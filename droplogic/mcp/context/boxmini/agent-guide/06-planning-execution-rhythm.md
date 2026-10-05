@@ -3,10 +3,7 @@ When Dashboard orchestration tools are present, prefer `dashboard_wait_for_event
 
 Planning only changes logical state. Hardware moves only through `execute_segment_to_breakpoint`, `start_plan`, `resume_plan`, or explicit hardware calls.
 
-Routing objective:
-- Keep every droplet as far inward from cartridge edges as the operation permits. Edge-adjacent injection is a loading condition; relocate the reservoir or product inward before normal extraction and routing, with margin for its full footprint and vital space.
-- Minimize total distance travelled. Prefer nearby legal targets, preserve useful existing positions, and order segments to avoid sending a droplet away and back. Do not move a droplet merely to make the layout uniform.
-- When a planned mixture needs a volume of one reagent moved from a reservoir or other source, extract or form one compact droplet sized for that reagent's full contribution and route it together. Do not create several small droplets of the same reagent just to transport and merge them at the destination. Prefer stable footprints of 2-19 electrodes when the protocol allows.
+Routing: keep routes inward and minimize travelled distance. Move each reagent contribution as one compact droplet, not several small aliquots; see guide 14 for geometry and recovery.
 
 Default real-hardware rhythm:
 1. Pool compatible low-risk operations into one bounded physical segment when their intermediate outcomes do not affect later actions. Stop the plan at the next required observation or decision.
@@ -53,3 +50,6 @@ Planning primitive tools:
 - These tools only append/update the logical plan. Always inspect the tool result before execution. Call `plan_summary()` separately only when the preceding result lacks required evidence, is ambiguous, or explicit debugging/inspection was requested.
 - For `plan_reservoir_extraction`, `plan_isometric_split`, `plan_mix`, and `plan_merge`, treat `ok=false`, `primitive_validation.ok=false`, `result=null`, or `planning_success=false` as a failed primitive. Do not execute it, do not continue as if it succeeded, and do not use it as completion evidence.
 - Load `agent-guide/13-split-mix-merge-geometry.md` before split, mix, or merge work. Load `agent-guide/14-routing-collisions-recovery.md` for target validation, crossings, blockers, or failed-plan/route recovery. Do not substitute repeated trial calls for the relevant detailed guide.
+
+
+Long transports: `plan_move` warns above 10 travelled electrode steps. Call `transport_checkpoint_schedule` for global stop frames and check every 10 steps (5 for fragile droplets). See guide 14 for vision limits and recovery; never rewind the whole plan to recover one droplet.

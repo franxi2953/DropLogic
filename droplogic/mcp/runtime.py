@@ -1564,6 +1564,7 @@ class DropLogicMCPRuntime:
             "targets_reached": plan.get("targets_reached"),
             "event_count": len(plan.get("events") or []),
             "trajectories": plan.get("trajectories"),
+            "transport_warnings": plan.get("transport_warnings", []),
         }
 
     def _compact_droplets_status(self, droplets: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -5809,6 +5810,7 @@ class DropLogicMCPRuntime:
             "result_compact",
             "next_step",
             "move_validation",
+            "transport_warnings",
         ):
             if key in result:
                 compact[key] = self._summarize_state_value(result.get(key))
@@ -5992,6 +5994,7 @@ class DropLogicMCPRuntime:
                 )
                 response["ok"] = bool(move_validation.get("ok"))
                 response["move_validation"] = move_validation
+                response["transport_warnings"] = plan_summary.get("transport_warnings", [])
             elif method in self.PLAN_PRIMITIVE_METHODS:
                 primitive_validation = self._validate_planning_primitive_result(
                     method,
@@ -6653,6 +6656,13 @@ class DropLogicMCPRuntime:
             return None
         if plan_summary.get("planning_success") is False:
             return "Planning did not fully succeed; inspect plan_summary and fix the plan before executing."
+        if method == "move" and plan_summary.get("transport_warnings"):
+            return (
+                "Long transport: call transport_checkpoint_schedule for the warned droplet IDs "
+                "before execution, then execute and verify each recommended checkpoint instead "
+                "of running straight to the final frame. Stops apply to all moving droplets; "
+                "do not rewind the global plan to recover a single missing droplet."
+            )
         frame_count = plan_summary.get("frame_count")
         frame_text = f"frame {int(frame_count) - 1}" if isinstance(frame_count, int) and frame_count > 0 else "the segment target frame"
         return (
@@ -8671,7 +8681,35 @@ class DropLogicMCPRuntime:
             "conflicts_resolved": self.to_jsonable(
                 getattr(plan, "conflicts_resolved", []) or []
             ),
+            "transport_warnings": self.to_jsonable(getattr(plan, "transport_warnings", [])),
         }
+
+    def transport_checkpoint_schedule(
+        self, droplet_ids: Optional[List[int]] = None, checkpoint_distance: int = 10,
+        include_initial: bool = True, include_final: bool = True,
+        start_frame: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Recommend remaining transport stops; calculation lives in AdvancedDrop.move.
+
+        By default include the last applied frame as an initial verification point,
+        then the unexecuted tail. This neither modifies the plan nor touches hardware.
+        """
+        advanced_drop = self.require_advanced_drop()
+        plan = getattr(advanced_drop, "plan", None)
+        if plan is None or not len(getattr(plan, "frames", []) or []):
+            raise DropLogicMCPError("The current plan has no frames for transport checkpoints.")
+        if start_frame is None:
+            executor = getattr(advanced_drop, "executor", None)
+            cursor = int(getattr(getattr(executor, "state", executor), "current_frame", 0) or 0)
+            start_frame = min(max(0, cursor - 1), len(plan.frames) - 1)
+        try:
+            return advanced_drop.transport_checkpoint_schedule(
+                droplet_ids=droplet_ids, checkpoint_distance=checkpoint_distance,
+                include_initial=include_initial, include_final=include_final,
+                start_frame=start_frame,
+            )
+        except ValueError as exc:
+            raise DropLogicMCPError(str(exc)) from exc
 
     def execution_scene(
         self,

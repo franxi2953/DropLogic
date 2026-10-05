@@ -509,6 +509,7 @@ class DropletPlan:
     conflicts_resolved: List[Dict]  # List of dicts documenting any conflicts that were detected and resolved
     targets_reached: Dict[int, bool]  # Maps droplet ID to boolean indicating if its target position was reached
     event_id_per_frame: List[Optional[int]] = field(default_factory=list)  # Tags each frame with an event ID (or None)
+    transport_warnings: List[Dict[str, Any]] = field(default_factory=list)  # Advisory for the latest move only.
 
 def init_event_tracking(plan: DropletPlan) -> None:
     """Pad event_id_per_frame to match the number of frames."""

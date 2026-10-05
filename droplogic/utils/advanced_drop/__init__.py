@@ -13,7 +13,7 @@ Key Features:
 """
 import time
 import numpy as np
-from .move import move
+from .move import move, transport_checkpoint_schedule
 from .feedback import DropletPositionValidator
 from .plan_executor import PlanExecutor
 from .common import DropletPlan, DropletList, next_event_id, tag_frame_span, backfill_initial_event, get_droplet_positions, calculate_droplet_center
@@ -764,8 +764,18 @@ class AdvancedDrop:
         plan.events = remapped_events
         plan.frame_count = len(plan.frames)
 
+    def transport_checkpoint_schedule(
+        self, droplet_ids: Optional[List[int]] = None, checkpoint_distance: int = 10,
+        include_initial: bool = True, include_final: bool = True, start_frame: int = 0,
+    ) -> Dict[str, Any]:
+        """Read-only transport checkpoints; distances and frame numbers belong to self.plan."""
+        return transport_checkpoint_schedule(
+            self.plan, droplet_ids=droplet_ids, checkpoint_distance=checkpoint_distance,
+            include_initial=include_initial, include_final=include_final, start_frame=start_frame,
+        )
+
     def move(self, mode="sipp", remove_duplicate_frames: bool = False, merge_on_failure: bool = True, **kwargs):
-        """Plan coordinated movement for current droplets using the specified mode."""
+        """Plan movement; returned DropletPlan.transport_warnings recommends long-route checks."""
         self.invalidate_droplet_verification()
         if not self.droplets:
             raise ValueError("No droplets defined. Use create_droplet() first.")
@@ -812,6 +822,7 @@ class AdvancedDrop:
             self.plan.planning_success = self.plan.planning_success and new_plan.planning_success
         else:
             self.plan = new_plan
+        self.plan.transport_warnings = list(getattr(new_plan, "transport_warnings", []))
         #print all droplet final places
         for droplet in self.droplets:
             final_pos = droplet.origin_corner
