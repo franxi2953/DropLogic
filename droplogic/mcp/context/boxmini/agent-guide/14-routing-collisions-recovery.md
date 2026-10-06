@@ -1,10 +1,10 @@
 ## Routing, Collisions, And Recovery
 Use this guide for target validation, SIPP failures, swaps, crossings, blockers, parking moves, and recovery after a product-forming segment.
+Planning cadence belongs to shard 06; extraction-specific parameters belong to shard 08; split, mix, and merge geometry belongs to shard 13.
 
 Distance and workspace policy:
 - Keep targets and routes away from cartridge borders whenever possible, while respecting injection, waste, and explicit edge operations. Use inward parking with enough room for the entire droplet footprint, vital space, and turns.
 - Minimize travelled distance globally and per droplet. Prefer the closest legal target and reuse the current workspace when it satisfies the protocol; avoid needless out-and-back moves or rearrangements for visual symmetry.
-- When a mixture needs a contribution from one reagent, extract or form that contribution as one compact droplet containing the whole requested volume (for example, one 7-electrode droplet), rather than seven one-electrode droplets that are merged later. Then route that single contribution to the mixing area. If several reagent contributions are needed, make one such droplet per reagent and mix those contributions; do not split one reagent into multiple small transport droplets unless the protocol or safe geometry requires it.
 - A stable merged or mixed droplet with more than one and fewer than twenty electrodes is often easier to route as one body. Prefer moving that large product directly over routing multiple small droplets and mixing them later when the protocol permits.
 
 Target and batch discipline:
@@ -16,6 +16,13 @@ Target and batch discipline:
 - Keep routes away from exact cartridge borders whenever possible. Edge-near final positions may be necessary, but approach them through open intermediate targets with margin beyond footprint and vital space.
 
 Collisions and staged routing:
+- A long route for a droplet with a one-electrode-wide dimension is unsafe by
+  default. `plan_move` rejects it before accepting the plan; use short
+  horizontal/vertical segments with `transport_checkpoint_schedule`, execute,
+  and verify before continuing. Only an intentional operator-approved
+  `force_long_move=true` may override that rejection, and the affected droplet
+  still needs checkpoints. This rule is per droplet, not a blanket rejection
+  of unrelated droplets in the same batch.
 - SIPP reserves every active droplet's current/initial footprint. It cannot assume one droplet may enter another active start footprint merely because that blocker will leave later in the same call.
 - For swaps, crossings, reordering, or a target/vital space overlapping another current footprint, first move blockers to explicit parking positions, execute and inspect that segment, then route to final targets in later batches.
 - For visual crossing tests, create staging lanes or parking space before crossing near the center. A correct crossing may require multiple executed segments.
@@ -28,9 +35,9 @@ Recovery:
 - After a failed split/mix/merge, also load `agent-guide/13-split-mix-merge-geometry.md`; repair the reported geometric or spatial precondition before routing onward.
 - Completion evidence must contain `targets_reached` for every final product batch. A successful plan without execution is not completion.
 
-Long transport checkpoints:
-- `plan_move` / `AdvancedDrop.move` return `transport_warnings` when an actual new route travels more than `10` electrode steps. The warning is advisory, not a failed plan. It measures Manhattan travel along the route, including detours; waiting frames add no distance.
-- Before executing a warned physical transport, call `transport_checkpoint_schedule(droplet_ids=[...], checkpoint_distance=10)` for exact global stop frames. Prefer `5` for fragile one-electrode droplets or a route that has already failed. The MCP defaults to the remaining plan, starting at the last applied frame; pass `start_frame` only when deliberately inspecting a specific range.
-- Execute to each checkpoint and check the listed IDs at the returned `frame_number` before continuing. Apply the normal droplet-size detection limits: use `verify_droplets` for eligible footprints; for large droplets follow the existing status/visual-evidence policy rather than invoking unsupported YOLO verification. Follow the existing special visual fallback for 6-9 electrodes; do not change those rules.
-- The schedule is read-only. It does not arm breakpoints, take images, shorten the route, or perform recovery. All moving droplets pause together at a global breakpoint. If the initial checkpoint has already been applied, verify it without replaying it. Refresh the schedule after modifying/replanning the tail.
-- If a droplet is absent, stop before the next checkpoint. Locate the liquid visually along the last confirmed segment, keep other droplets stationary, correct/replan only the affected droplet when supported by physical evidence, and reverify. Never rewind all plan frames to recover one failed droplet or assume it is at its old logical position.
+Per-droplet checkpoint recovery (including mixed verification results):
+- A global checkpoint pauses all moving droplets together, but verification is per droplet. Build a result table by ID (`true`, `false`, or `null`) and never treat a mixed result as an all-pass or all-fail.
+- If some droplets pass and one or more eligible `1xN`/`Nx1` droplets fail, keep the passing droplets at their just-verified physical positions. Do not rewind or replay them. Stop the shared plan before the next checkpoint, then trim only the unexecuted tail with `trim_plan_tail(keep_frames=<last_applied_frame+1>)`.
+- For every failed droplet, locate it from the last confirmed frame with `execution_scene`, a fresh saved frame, or operator evidence. If its physical position is known, call `update_droplet_position` once for that ID; this corrects the logical twin and invalidates its verification. If it cannot be located, preserve the failed evidence and hand off to the operator instead of guessing.
+- Restore or set targets only after the per-droplet positions are corrected. Keep passed droplets' targets at their current confirmed positions and assign a new short cardinal target only to the failed droplet(s). Re-run `plan_move`, schedule fresh checkpoints from the new last applied frame, and reverify the affected IDs before allowing them to travel farther. Do not call `update_droplet_position` for a droplet that passed merely because another droplet failed.
+- If the planner cannot isolate the failed droplet because routes interact, park the passing droplets in their confirmed positions and plan a bounded recovery batch of at most five droplets. A `force_long_move` override does not remove the need for per-droplet recovery checks.

@@ -1744,7 +1744,7 @@ class AdvancedDrop:
             frame_idx (int): Index of the frame in the plan to verify droplet positions for.
             droplet_ids (list or None): List of droplet IDs to verify. If None, verifies all droplets in the plan.
             save_frames_path (str or None): Optional path to save captured or debug frames. If provided, saves images for each droplet.
-            debug (bool): If True, accepts every selected droplet as valid and optionally saves black placeholder images; no physical verification is performed.
+            debug (bool): If True, simulates validation results and optionally saves black placeholder images; no physical verification is performed.
 
         Returns:
             tuple:
@@ -1762,12 +1762,16 @@ class AdvancedDrop:
 
         if debug:
             self.system.logger.info(f"[DEBUG] Verifying droplets for frame {frame_idx} with droplet_ids={droplet_ids} in debug mode.")
-            # Debug mode is deterministic acceptance for protocol tests, not physical evidence.
+            # Debug mode deliberately simulates an observed result so agents can
+            # exercise both success and recovery branches without camera I/O.
+            import random
             if droplet_ids is None:
                 droplet_ids = list(self.plan.droplet_trajectories.keys())
             
-            # Accept every requested droplet without camera, stage, or voltage activity.
-            validation_results = {did: True for did in droplet_ids}
+            # Keep the result stochastic: debug is a protocol-test simulator, not
+            # a claim about the physical droplet. Production verification is the
+            # non-debug branch below.
+            validation_results = {did: random.random() < 0.5 for did in droplet_ids}
             frame_files = {}
             
             if save_frames_path:
