@@ -1,5 +1,6 @@
 ## Routing, Collisions, And Recovery
 Use this guide for target validation, SIPP failures, swaps, crossings, blockers, parking moves, and recovery after a product-forming segment.
+Planning cadence belongs to shard 06; extraction-specific parameters belong to shard 08; split, mix, and merge geometry belongs to shard 13.
 
 Distance and workspace policy:
 - Keep targets and routes away from cartridge borders whenever possible, while respecting injection, waste, and explicit edge operations. Use inward parking with enough room for the entire droplet footprint, vital space, and turns.

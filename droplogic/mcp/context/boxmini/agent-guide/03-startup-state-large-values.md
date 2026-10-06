@@ -1,39 +1,41 @@
 ## Startup, State, And Large Values
-Startup sequence:
+
+This shard defines startup and state inspection. It does not define machine configuration or cartridge geometry; use `04-calibration-geometry.md` and `cartridge.default.json` for those.
+
+## Startup
+
 1. Call `runtime_status()`; compact status is the default.
-2. If needed, call `load_system(system="boxmini")`.
-3. Call `capabilities()` and compact `state_summary()`.
-4. Read active context files: this guide, cartridge JSON, protocol profile, and cockpit context when present.
+2. If no system is loaded, call `load_system(system="boxmini")`.
+3. Read `capabilities()` and a compact `state_summary()` when the available tools or state shape is unknown.
+4. Read the stable guide, cartridge JSON, selected protocol profile, and Dashboard supplement when present.
 
-Persistence rules:
-- `config.json` stores configuration, calibration, defaults, and presets, not live state.
-- The last processed `electrode_matrix.matrix` persists in a runtime sidecar such as `config.runtime-state.json`.
-- BoxMini restores the last active matrix by default. Startup does not mean all electrodes are off.
-- Use `reset_matrix=true` only when the user clearly wants an all-off startup; this sends an all-off command and persists zero/off afterward.
-- Measured values such as current temperature are read again from hardware; saved experiment settings are reapplied during recovery.
+## Persistence Boundaries
 
-Experiment continuity:
-- The latest experiment is saved automatically across runs and agents. `load_system(reset_matrix=false)` reapplies saved settings and restores the plan paused; continue or extend it without recreating droplets. `reset_matrix=true` starts fresh. If restoration fails, correct the reported problem and retry `restore_latest_experiment()`.
-- `runtime_status().experiment_state` shows the latest save. `save_runtime_checkpoint(output_path=...)` exports a separate recovery copy while execution and melting are paused.
+- The selected `config.json` is the source for configuration, calibration, defaults, and presets. It is not the live experiment state and must not be used as a runtime journal.
+- The live runtime uses one atomic `droplogic-runtime-state` v2 envelope associated with the selected config. `physical.electrode_matrix` stores the persisted matrix; `application.experiment` stores the plan, droplets, executor, hardware settings, view, and related experiment snapshot. The automatic writer coalesces updates and replaces the envelope atomically, so do not edit or partially copy this file.
+- The envelope is normally a `config.runtime-state.json` sidecar, or a generated file under the configured runtime destination. Do not infer or hardcode its path: inspect `experiment_state` or runtime status and use the MCP persistence tools. New application snapshots are encoded as `gzip+base64` when written and decoded by the runtime; older unencoded snapshots remain readable during migration.
+- Legacy `config.experiment.json.gz` checkpoints are read only for migration/backward compatibility when no unified snapshot exists. Explicit `save_runtime_checkpoint(...)` exports remain separate compressed checkpoints; restore them with `restore_runtime_checkpoint(...)`.
+- A normal startup may restore the latest active matrix and paused experiment. Startup does not imply an all-off matrix.
+- Use `reset_matrix=true` only when the user explicitly requests an all-off fresh start. A successful reset starts a new experiment; do not follow it with `clear_droplet_state()` or `emergency_stop()`.
+- Measured readings, such as current temperature, must be read from hardware. Restoration may reapply saved settings, but it must not treat saved measurements as current readings.
+- If restoration fails, stop dependent work, inspect the reported error and current physical state, then retry `restore_latest_experiment()` only after the cause is corrected.
 
-State inspection:
-- Trust the latest tool result inside the same action sequence. Do not refresh status after every tool call unless the next decision depends on fresh state that was not already returned.
-- Prefer one compact snapshot: use `execution_status_summary()` for runtime, executor, plan, droplets, matrix, planning-job, and execution-wait state. Read `state_views.executed`, `state_views.planned`, and `state_views.registered` separately: the last applied frame is execution evidence, the plan tail is future intent, and registered droplets are logical objects. Never infer that a planned frame has run. Use `execution_scene()` when you need visualizer geometry, current-frame droplet bboxes, paths, or action-path rendering.
-- Use targeted status reads only when you need a specific missing field: `execution_wait_status(wait_seconds=...)` while a background execution wait is running, `planning_job_status()` while a background planning job is running, `matrix_summary()` for exact matrix ranges, or a module method for fresh hardware telemetry.
-- Fresh status is required before the first hardware action, after a background wait/job reports completion, after errors or timeouts, before declaring the goal complete, and whenever the user or physical hardware may have changed state externally.
-- Use `state_summary()` for broad inspection and `read_state(path="...")` for exact small values.
-- Useful small paths: `temperature`, `temperature.current`, `xy_stage.position`, `xy_stage.position.Y`, `light_settings`, `microscope_settings`, `camera_settings`, `electrode_matrix.voltage`, `calibration`.
-- Use `set_matrix_voltage(values=[...])` to change matrix voltage profiles; pass 9 channel values for DMLite/BoxMini profiles.
-- Numeric path parts index list-like values: `electrode_matrix.matrix.42` reads row 42; `electrode_matrix.matrix.42.99` reads one electrode.
-- Do not call `read_state(path="advanced_drop")`, `read_state(path="droplets.*")`, or `state_summary(path="advanced_drop")`; AdvancedDrop is not in `system.state`. Use `execution_status_summary()` for active IDs and frame boundaries, `execution_scene(include_droplet_cells=true)` for footprint geometry, and `droplets_summary()` for registered objects.
-- `create_droplet` requires a new ID. To contract a stationary droplet's logical footprint, use `update_droplet_shape` only after all prior frames execute or are trimmed; it appends a new frame. Check `state_views.registered.duplicate_ids` before planning. Do not delete and recreate a physical droplet to adjust its shape.
-- Avoid `read_state()` with no path unless the user explicitly needs full raw state.
-- State reads are cached snapshots. For fresh measurements, call the relevant tool or module method first, such as `module_call(module="temperature", method="get_temperature")`.
+## State Evidence
 
-Large matrix guardrails:
-- The matrix has `16,384` cells. Raw JSON can be duplicated through MCP `content` plus `structuredContent`; one raw matrix read can add hundreds of thousands of context characters.
-- For matrix reasoning, use `matrix_summary(source="state", include_ranges=true)`.
-- For combined plan/executor/matrix/droplet reasoning, use `execution_status_summary()` first. Use `execution_scene()` for rendering-focused geometry; it returns compact active-row encoding, executor cursor, current/last frame, droplet bboxes, targets, and bounded paths.
-- `state_summary(path="electrode_matrix.matrix")` and matrix visualizer frames are also compact options.
-- Raw full-matrix access requires explicit large-state permission. Do not request it during normal agent operation.
-- Compact `runtime_status()` includes aggregate and per-priority pending counts, worker liveness, and configured intervals under `system.queue_summary`. If diagnosing command failures, call `runtime_status(detail="full")` for raw queue state and `last_command_error` details.
+- Trust the latest tool result within the same action sequence. Refresh only when the next decision needs a value that was not returned or when an external/hardware change may have occurred.
+- Prefer one compact `execution_status_summary()` for runtime, executor, plan, droplets, matrix, planning jobs, and execution waits. Treat `state_views.executed` as physical evidence, `state_views.planned` as future intent, and `state_views.registered` as logical records. A planned frame has not run.
+- Use `execution_scene()` for compact visualizer geometry, current-frame droplet boxes, targets, paths, and action-path rendering.
+- Use targeted reads only for missing details: `execution_wait_status(...)`, `planning_job_status()`, `matrix_summary(...)`, or a module status method for fresh telemetry.
+- Fresh status is required before the first hardware action, after a background job/wait, after an error or timeout, before completion, and whenever the operator or hardware may have changed state.
+- Use `state_summary()` for broad inspection and `read_state(path="...")` for one small value. Do not read `advanced_drop` or `droplets.*` through `system.state`; use the dedicated execution and droplet tools.
+- Useful small paths include `temperature`, `temperature.current`, `xy_stage.position`, `light_settings`, `microscope_settings`, `camera_settings`, `electrode_matrix.voltage`, and `calibration`. Use `set_matrix_voltage(values=[...])` for the complete configured voltage profile; do not write raw matrix state.
+- Numeric path parts index list-like values, for example `electrode_matrix.matrix.42.99` for one cell. Avoid `read_state()` with no path unless the user explicitly needs raw state.
+- State reads are snapshots. For a fresh measurement, call the relevant tool or module method first.
+
+## Matrix And Payload Limits
+
+- BoxMini has `16,384` matrix cells. A raw matrix read can be duplicated through MCP `content` and `structuredContent` and add hundreds of thousands of context characters.
+- For matrix reasoning, use `matrix_summary(source="state", include_ranges=true)` or a matrix visualizer frame.
+- For combined plan/executor/matrix/droplet reasoning, use `execution_status_summary()` first and `execution_scene()` for rendering-focused geometry.
+- Raw full-matrix access requires explicit large-state permission and is not a normal agent operation.
+- `runtime_status()` includes aggregate queue counts and worker liveness. Use `runtime_status(detail="full")` only for command-error diagnostics.

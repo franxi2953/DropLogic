@@ -1,39 +1,28 @@
 ## Imaging, Light, And Vision
-Light safety:
-- Cartridges can leak or degrade under strong light. Use low coaxial light and longer exposure while moving or monitoring droplets.
-- Higher illumination may be acceptable for static fluorescence; restore conservative settings quickly.
-- Avoid leaving high coaxial light on after fluorescence capture.
-- To turn illumination off, call top-level `light_off()`. Do not guess low-level `module_call(module="light", method="switch_light", ...)`.
-- To set illumination outside an imaging capture, call `set_light_state(light_on=..., coaxial_intensity=..., ring_intensity=...)`. Intensities are `0` to `99`; positive coaxial/ring values turn the master light on automatically. Passing both intensities as `0` turns the master light off.
 
-Preset-based imaging settings:
-- `config.json.presets` is the source of truth for imaging, light, and named stage positions. Do not copy numeric exposure, gain, illumination, or stage coordinates from this guide or from old run history.
-- For FAM fluorescence, melting curves, or fluorescence time series, use the current `config.json.presets.imaging.microscope_fam` preset. Inspect or apply the preset at run time; do not hardcode FAM exposure/gain/light values in tool arguments unless the user explicitly overrides them.
-- For brightfield inspection or droplet verification, use the current `config.json.presets.imaging.microscope_brightfield` preset unless a tool documents its own internal verification settings.
-- For melting-curve captures, pass a channel name such as `channels=["FAM"]` or a preset reference; let the tool resolve current saved preset values. Do not restate or send exposure/gain/light numbers just because an older document or run mentioned them.
-- For fixed whole-cartridge overview, use `config.json.presets.imaging.whole_chip_camera` via `execute_segment_to_breakpoint(execution_view_mode="whole_chip_camera", verify_positions=false)`, `set_execution_view_mode(mode="whole_chip_camera")`, or `move_stage(preset="whole_chip_camera")` as appropriate. Return to microscope before droplet/model checks.
-- Manual injection monitoring should use the configured brightfield/manual-injection presets where available. If hardware rejects an exposure/gain change, do not retry blindly; inspect state and only use low-level `module_call(...)` with values read from the current preset or explicit user instructions.
-- `detect_condensates` uses a YOLO model for candidate fluorescent biopolymer condensates (for example RNA or DNA). Its intended input is a microscope FAM image with bright/white fluorescent condensates on a dark/black background. Use the current imaging presets rather than embedding fixed FAM/Brightfield camera values.
+This shard owns image acquisition and visual evidence. View switching belongs to shard 09; temperature control belongs to shard 11; Dashboard artifact delivery belongs to `cockpit-mode.md`.
 
-Batch imaging:
-- For repeated droplet imaging, prefer `capture_droplet_images(...)` over raw `module_call(... capture_image ...)`.
-- `capture_droplet_images` confirms that the stage has reached and settled at each droplet, applies the selected preset, and saves a new complete exposure acquired after those settings took effect. If positioning or fresh acquisition cannot be confirmed, it returns an error and saves no substitute preview frame.
-- Do not assume low-level `capture_image(save_path=...)` saves a file; some modules return arrays without writing.
-- Do not save images with bare filenames or repo-root paths such as `cartridge_30C.png` or `run_images`. Use the managed capture output returned by the tool, or an explicit absolute user/run artifact path. Relative image paths are resolved under `DROPLOGIC_CAPTURE_ROOT` or, by default, `Documents/DropLogic/captures`.
-- If metadata points to missing files, retake those captures with `capture_droplet_images`.
-- Persisted droplet captures use `capture_source="pause_streamer"`: they stop the live streamer, acquire directly from the microscope, then restore the live view and low-light state. The streamer is for viewing only, not experimental image acquisition.
-- During multi-channel capture, light stays configured through all channels for the current droplet and is restored after that droplet's channel set.
-- Each capture includes stage-arrival evidence, requested settings, exposure/gain readback, acquisition timing, and the save timestamp; use these fields to audit melting curves.
-- For melting curves/time series with a photo at every step, prefer `start_melting_curve_capture(...)` so the runtime itself performs `set/wait/hold -> capture -> next step`. Choose `hold_policy="stable"` when the image must follow a continuous in-tolerance hold; choose `hold_policy="timed_capture"` only when the scheduled capture time matters more than thermal stability, and inspect its warning/quality fields. Droplet melting capture pauses the live streamer for direct microscope acquisition, then restores it, so evidence does not contend with the live-view camera handle. Use `capture_mode="droplets", channels=["FAM"]` for per-droplet fluorescence with current saved presets, or `capture_mode="whole_chip_camera"` when the user explicitly wants whole-cartridge overview photos. Poll `melting_curve_capture_status()` until complete; use `cancel_melting_curve_capture()` to stop.
-- If you do not use `start_melting_curve_capture`, you must explicitly repeat one step at a time: `temperature_hold(...)`, wait for that single step to complete, then `capture_droplet_images(droplet_ids=[...], channels=["FAM"], output_dir=..., temperature_label=..., metadata={...})`. Do not start one long background temperature routine for a curve that needs images at every step.
-- Do not batch-image while executor is moving or `whole_chip_camera` fixed-stage execution is active. Pause at breakpoint and switch to microscope/follow mode first.
+## Light And Presets
 
-Vision tools:
-- `verify_droplets`: moves to expected positions, checks brightfield droplet presence, restores previous settings when possible.
-- Every registered droplet has `verified` state: `true` means the last visual check found it, `false` means the last visual check did not find it, and `null` means it has not been checked or its verification was invalidated. A successful `verify_droplets` call updates the checked droplet and its recorded parent(s), and the returned droplet summary is authoritative for those fields.
-- Any AdvancedDrop action that changes or rebuilds logical droplet/plan state clears `verified` back to `null` for the registry. Do not treat a planned or moved droplet as visually verified until a later `verify_droplets` result sets it again.
-- Size limit: the droplet detector has only been validated for footprints up to about `3 x 3` electrodes and is hardest-tested at `2 x 2`. If either footprint dimension exceeds `3`, or the target is a reservoir, merged droplet, or irregular shape, do not use `verify_droplets` as a normal validation checkpoint and do not interpret a positive or negative detector result as authoritative. Use execution/status evidence without claiming vision confirmation. If and only if the operation is exceptionally delicate and the user explicitly requested human approval for delicate steps, save a clear frame, pause, and ask the user to approve or reject the physical result before continuing. Otherwise skip automated verification rather than interrupting the protocol.
-- `detect_condensates`: count detections in its per-droplet lists (or the unassigned/full-frame list). These are image-based candidate counts, not proof of molecular identity, concentration, or absence below the detection limit. Condensate YOLO inference uses FAM fluorescence; when `crop_droplet=true`, Brightfield is used only to locate/crop droplets. `debug=true` returns mock results and must never be reported as a measurement.
-- Default models: droplets `droplogic/utils/drop_vision/models/droplets.pt`; condensates `droplogic/utils/drop_vision/models/condensates.pt`.
-- If feedback disagrees with the plan, do not trust the planner position. Use `update_droplet_position` only after visual/user confirmation; otherwise pause and ask or save frames.
-- If `verify_droplets` was accidentally called outside the supported size/shape limit, treat its result as inconclusive and do not update logical positions from it.
+- Use low coaxial light and longer exposure while moving or monitoring droplets. Restore conservative settings after fluorescence.
+- Turn illumination off with `light_off()`. Outside captures, use `set_light_state(light_on=..., coaxial_intensity=..., ring_intensity=...)`; intensities are `0-99`.
+- The current selected `config.json.presets` is the source for imaging, light, and named stage positions. Do not copy numeric exposure, gain, illumination, or stage coordinates from this guide or old history.
+- Use `microscope_fam` for FAM fluorescence, `microscope_brightfield` for brightfield inspection, and the named `whole_chip_camera` preset through the view tools. Pass channel/preset names rather than hardcoded settings.
+- `detect_condensates` expects a microscope FAM image and reports candidate detections, not identity, concentration, or absence. `debug=true` is mock output and must never be reported as a measurement.
+
+## Capture
+
+- Prefer `capture_droplet_images(...)` over raw `module_call(... capture_image ...)` for repeated droplet images. It confirms stage arrival, applies the preset, acquires a fresh exposure, and returns artifact metadata.
+- Use managed artifact paths or an explicit absolute run path. Do not use bare filenames or repo-root paths. If returned metadata points to a missing file, retake the capture.
+- Persisted droplet captures use `capture_source="pause_streamer"`; the live streamer is for viewing, not experimental acquisition.
+- Multi-channel captures keep light configured for the current droplet and restore it afterward. Use returned stage-arrival, settings, timing, and save metadata for audit.
+- For a curve with an image at every step, use `start_melting_curve_capture(...)`. If doing it manually, repeat `temperature_hold(...)`, wait for that step, then `capture_droplet_images(...)`; do not use one temperature-only routine for an image series.
+- Do not capture while the executor is moving or fixed whole-chip execution is active. Pause at a breakpoint and switch deliberately to microscope/follow mode first.
+
+## Verification
+
+- `verify_droplets` moves to expected positions, checks brightfield presence, and returns the updated droplet summary. Save verification frames to a run-specific managed folder and inspect `frame_files` before trusting a failed check.
+- Automated verification is supported for regular droplets with at most `9` electrodes in total, including a `3 x 3` footprint, and is hardest-tested at `2 x 2`. Do not use it as authoritative for droplets with more than `9` electrodes, reservoirs, merged droplets, or irregular shapes. Use execution/status evidence instead, unless the user explicitly requests a delicate human approval.
+- `verified=true` means the latest supported check found the droplet, `false` means it did not, and `null` means unknown or invalidated. Any plan/matrix mutation clears verification; only a later supported check restores it.
+- If visual feedback disagrees with the plan, do not trust planner position. Use `update_droplet_position` only after visual/user confirmation; otherwise pause, save evidence, or ask.
+- `verify_droplets` outside the supported size/shape limit is inconclusive and must not update logical positions.

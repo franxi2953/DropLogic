@@ -1,17 +1,20 @@
 ## Execution View Modes And Diagnostics
-- Default execution view for a fresh run is `follow_droplets`, and that is the normal mode for BoxMini droplet work because the executor follows droplets under the microscope brightfield preset. An explicit user request to show the whole cartridge during the protocol overrides this default for the duration of that protocol. If a fixed view such as `whole_chip_camera` is already configured, omitting `execution_view_mode` preserves that current view; do not rely on omission to switch views.
-- If a previous step used `whole_chip_camera` and there is no persistent whole-cartridge request, explicitly restore `follow_droplets` with `set_execution_view_mode(mode="follow_droplets")` or `execute_segment_to_breakpoint(execution_view_mode="follow_droplets")` before normal execution. When the user requested whole-cartridge display throughout the protocol, do not restore `follow_droplets` between segments.
-- Use `execute_segment_to_breakpoint(execution_view_mode="whole_chip_camera", verify_positions=false)` for fixed whole-chip execution. This applies `config.json.presets.imaging.whole_chip_camera`, switches streamer to camera, moves to fixed overview stage position, and disables droplet-follow tracking.
-- Use `execute_segment_to_breakpoint(execution_view_mode="follow_droplets")` for normal microscope-follow execution.
-- Use `set_execution_view_mode(mode="follow_droplets")` before a deliberately requested microscope droplet check, visual correction, or model verification. Do not introduce such a switch merely from the normal-view default when the user's persistent whole-cartridge constraint is active.
-- `whole_chip_camera` and `follow_droplets` are mutually exclusive. Do not switch streamer/stage while a segment is running.
-- In `whole_chip_camera` or fixed-stage execution, keep `verify_positions=false`. Executor verification is not passive: it moves stage, changes light, and calls microscope droplet verification.
-- Use `whole_chip_camera` only when the user explicitly asks for whole cartridge/chip visualization or a protocol step clearly requires fixed whole-chip observation. Do not choose it as the default executor view for ordinary droplet movement.
-- If the user asks for whole cartridge/chip visualization, call `set_execution_view_mode(mode="whole_chip_camera")` or execute with `execution_view_mode="whole_chip_camera", verify_positions=false`; do not compute a stage position from electrode calibration or camera/microscope geometry. If the request says to show it during the protocol, configure it once and preserve it through every execution segment.
-- If execution returns `started_wait=false` or `reason="execution_view_not_ready"`, do not restart hardware. Inspect diagnostics, wait/correct the view, then retry execution.
-- In `whole_chip_camera`, execution should not move XY stage frame-by-frame or change camera/light preset. If frames are far slower than `frame_delay`, view goes black, stage moves, or light changes, pause/stop and inspect diagnostics.
-- If stage moves but matrix visualizer/physical matrix does not update, pause/stop. Inspect `executor_status`, `runtime_status(detail="full")`, `matrix_summary(source="state")`, and `visualizer_status`.
-- Empty queues mean no pending commands, not command success. Check `executor_status.last_frame` and `runtime_status(detail="full").system.queues.*.last_command_error` before calling slow pace normal.
-- Executor retries a failed `electrode_matrix.matrix` frame write once. If `executor_status.last_frame.matrix_queue_wait.successful_attempt` is set, report transient retry. If all attempts fail, stop and diagnose before manual retry.
-- Do not verify every frame. Verify after injection/reservoir setup, extraction batches, split/merge, recovery moves, and before long unattended imaging.
-- Droplet vision checks are supported only up to about `3 x 3` electrodes and have been hardest-tested at `2 x 2`. If either footprint dimension exceeds `3`, or the target is a reservoir, merged droplet, or irregular shape, skip `verify_droplets`; its result is not authoritative. Only when the step is exceptionally delicate and the user explicitly requested human approval for delicate steps, save a clear frame, pause, and request that approval before continuing. Otherwise continue from execution/status evidence without claiming visual confirmation.
+
+This shard owns the execution view and diagnostics. Visualizer lifecycle belongs to shard 05; image/verification rules belong to shard 10.
+
+## View Policy
+
+- Default execution view is `follow_droplets` with microscope brightfield. If a previous step used `whole_chip_camera` and no persistent whole-cartridge request is active, explicitly restore `follow_droplets`.
+- Use `execute_segment_to_breakpoint(execution_view_mode="whole_chip_camera", verify_positions=false)` or `set_execution_view_mode(mode="whole_chip_camera")` only for an explicit whole-cartridge request or a fixed-view protocol segment.
+- Whole-chip execution applies the current `config.json.presets.imaging.whole_chip_camera` preset, uses the fixed stage view, and disables droplet-follow tracking. Do not compute stage coordinates from calibration.
+- `whole_chip_camera` and `follow_droplets` are mutually exclusive. Do not switch streamer or stage while a segment is running.
+- In fixed-stage execution keep `verify_positions=false`; executor verification moves the stage and changes imaging.
+
+## Diagnostics
+
+- If execution returns `started_wait=false` or `reason="execution_view_not_ready"`, do not restart hardware. Inspect the view and retry after correcting it.
+- In `whole_chip_camera`, the stage and camera/light preset should not change frame by frame. If the view is black, frames are slow, or the stage moves unexpectedly, pause/stop and inspect diagnostics.
+- If the stage moves but the matrix visualizer or physical matrix does not update, pause/stop and inspect `executor_status`, `runtime_status(detail="full")`, `matrix_summary(source="state")`, and `visualizer_status`.
+- Empty queues mean no pending commands, not success. Check `executor_status.last_frame` and `runtime_status(detail="full").system.queues.*.last_command_error`.
+- A transient matrix write retry is reported in `executor_status.last_frame.matrix_queue_wait.successful_attempt`; report it. If all attempts fail, stop and diagnose before retrying.
+- Do not verify every frame. Use the checkpoint policy in shard 06 and the supported vision rules in shard 10.

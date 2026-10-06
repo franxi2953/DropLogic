@@ -6139,7 +6139,7 @@ class DropLogicMCPRuntime:
             f"AdvancedDrop tool '{payload.get('method')}' failed. "
             f"arguments={json.dumps(payload.get('arguments') or {}, ensure_ascii=False, sort_keys=True)}; "
             f"reason={payload.get('reason') or (payload.get('diagnostics') or {}).get('reason') or error.get('type')}; "
-            f"cause={error.get('cause') or error.get('message')}; "
+            f"cause={error.get('message') or error.get('cause')}; "
             f"retry {retry.get('tool')} "
             f"arguments={json.dumps(retry.get('arguments') or {}, ensure_ascii=False, sort_keys=True)}: "
             f"{retry.get('instruction')}"
@@ -8597,6 +8597,152 @@ class DropLogicMCPRuntime:
             "trajectories": trajectories,
             "conflicts_resolved": self.to_jsonable(
                 getattr(plan, "conflicts_resolved", []) or []
+            ),
+        }
+
+    def transport_checkpoint_schedule(
+        self,
+        droplet_ids: Optional[List[int]] = None,
+        checkpoint_distance: int = 10,
+        include_initial: bool = True,
+        include_final: bool = True,
+    ) -> Dict[str, Any]:
+        """Build a read-only verification schedule for long transports.
+
+        Distances are measured in Manhattan electrode steps along each stored
+        trajectory. The returned frames can be executed one at a time with
+        ``execute_segment_to_breakpoint`` and verified before continuing.
+        This method never mutates the plan or touches hardware.
+        """
+        advanced_drop = getattr(getattr(self, "system", None), "advanced_drop", None)
+        plan = getattr(advanced_drop, "plan", None)
+        if plan is None:
+            raise DropLogicMCPError("No plan is available for transport checkpoints.")
+
+        try:
+            distance = int(checkpoint_distance)
+        except (TypeError, ValueError) as exc:
+            raise DropLogicMCPError("checkpoint_distance must be a positive integer.") from exc
+        if distance < 1:
+            raise DropLogicMCPError("checkpoint_distance must be at least 1 electrode step.")
+
+        frame_count = len(getattr(plan, "frames", []) or [])
+        if frame_count <= 0:
+            raise DropLogicMCPError("The current plan has no frames for transport checkpoints.")
+
+        trajectories: Dict[int, List[Tuple[int, int]]] = {}
+        for raw_id, raw_trajectory in (getattr(plan, "droplet_trajectories", {}) or {}).items():
+            try:
+                droplet_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            parsed: List[Tuple[int, int]] = []
+            for point in list(raw_trajectory or []):
+                if not isinstance(point, (list, tuple)) or len(point) < 2:
+                    continue
+                try:
+                    parsed.append((int(point[0]), int(point[1])))
+                except (TypeError, ValueError):
+                    continue
+            if parsed:
+                trajectories[droplet_id] = parsed
+
+        if droplet_ids is None:
+            selected_ids = sorted(trajectories)
+        else:
+            try:
+                selected_ids = sorted({int(value) for value in droplet_ids})
+            except (TypeError, ValueError) as exc:
+                raise DropLogicMCPError("droplet_ids must contain integer IDs.") from exc
+            missing = [value for value in selected_ids if value not in trajectories]
+            if missing:
+                raise DropLogicMCPError(f"No trajectory is available for droplet IDs: {missing}.")
+        if not selected_ids:
+            raise DropLogicMCPError("No droplet trajectories are available for transport checkpoints.")
+
+        active_by_frame = list(getattr(plan, "active_droplets_per_frame", []) or [])
+        checkpoints: Dict[int, Dict[str, Any]] = {}
+
+        def add_checkpoint(frame_index: int, ids: List[int], reason: str) -> None:
+            frame_index = max(0, min(int(frame_index), frame_count - 1))
+            entry = checkpoints.setdefault(
+                frame_index,
+                {"droplet_ids": set(), "reasons": set()},
+            )
+            entry["droplet_ids"].update(ids)
+            entry["reasons"].add(reason)
+
+        def active_ids_at(frame_index: int, ids: List[int]) -> List[int]:
+            if not active_by_frame or frame_index >= len(active_by_frame):
+                return list(ids)
+            active = {int(value) for value in active_by_frame[frame_index]}
+            return [value for value in ids if value in active]
+
+        if include_initial:
+            initial_ids = active_ids_at(0, selected_ids)
+            if initial_ids:
+                add_checkpoint(0, initial_ids, "initial")
+
+        for droplet_id in selected_ids:
+            trajectory = trajectories[droplet_id]
+            cumulative = 0
+            next_threshold = distance
+            previous = trajectory[0]
+            for frame_index, point in enumerate(trajectory[:frame_count]):
+                if frame_index > 0:
+                    cumulative += abs(point[0] - previous[0]) + abs(point[1] - previous[1])
+                previous = point
+                while cumulative >= next_threshold:
+                    if droplet_id in active_ids_at(frame_index, [droplet_id]):
+                        add_checkpoint(frame_index, [droplet_id], "distance")
+                    next_threshold += distance
+
+        if include_final:
+            final_frame = frame_count - 1
+            final_ids = active_ids_at(final_frame, selected_ids)
+            if final_ids:
+                add_checkpoint(final_frame, final_ids, "final")
+
+        result_checkpoints = []
+        for frame_index in sorted(checkpoints):
+            entry = checkpoints[frame_index]
+            ids = sorted(entry["droplet_ids"])
+            positions = {}
+            distances = {}
+            for droplet_id in ids:
+                trajectory = trajectories[droplet_id]
+                point_index = min(frame_index, len(trajectory) - 1)
+                positions[str(droplet_id)] = list(trajectory[point_index])
+                cumulative = 0
+                for left, right in zip(trajectory[:point_index], trajectory[1 : point_index + 1]):
+                    cumulative += abs(right[0] - left[0]) + abs(right[1] - left[1])
+                distances[str(droplet_id)] = cumulative
+            result_checkpoints.append(
+                {
+                    "frame_number": frame_index,
+                    "droplet_ids": ids,
+                    "expected_positions": positions,
+                    "distance_travelled": distances,
+                    "reasons": sorted(entry["reasons"]),
+                }
+            )
+
+        return {
+            "ok": True,
+            "frame_count": frame_count,
+            "droplet_ids": selected_ids,
+            "checkpoint_distance": distance,
+            "destination_positions": {
+                str(droplet_id): list(trajectories[droplet_id][-1])
+                for droplet_id in selected_ids
+            },
+            "checkpoint_count": len(result_checkpoints),
+            "checkpoints": result_checkpoints,
+            "next": (
+                "Execute each checkpoint frame with execute_segment_to_breakpoint, then "
+                "call verify_droplets(frame_idx=frame_number, droplet_ids=droplet_ids). "
+                "If any result is false, stop before the next segment and recover from "
+                "the last confirmed frame."
             ),
         }
 

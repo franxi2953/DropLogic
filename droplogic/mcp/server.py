@@ -1013,7 +1013,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         allow_long_sync: bool = False,
         options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Plan movement for current droplet targets; real hardware rejects oversized active batches."""
+        """Plan movement; reject long one-electrode-wide routes unless explicitly forced."""
         return _runtime_call(
             runtime.plan_move,
             mode=mode,
@@ -1558,6 +1558,27 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             wait_mode=wait_mode,
             inline_wait_max_seconds=inline_wait_max_seconds,
             inline_wait_margin_seconds=inline_wait_margin_seconds,
+        )
+
+    @mcp.tool()
+    def transport_checkpoint_schedule(
+        droplet_ids: Optional[List[int]] = None,
+        checkpoint_distance: int = 10,
+        include_initial: bool = True,
+        include_final: bool = True,
+    ) -> Dict[str, Any]:
+        """Return safe verification checkpoints for long droplet transports.
+
+        This is read-only. Execute each returned frame with
+        execute_segment_to_breakpoint, then verify the listed droplet IDs before
+        planning or executing the next segment.
+        """
+        return _runtime_call(
+            runtime.transport_checkpoint_schedule,
+            droplet_ids=droplet_ids,
+            checkpoint_distance=checkpoint_distance,
+            include_initial=include_initial,
+            include_final=include_final,
         )
 
     @mcp.tool()

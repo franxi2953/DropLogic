@@ -1,4 +1,6 @@
 ## Temperature
+
+Use this shard for thermal tools and thermal completion. Image capture rules belong to `10-imaging-light-vision.md`; Dashboard event mechanics belong to `cockpit-mode.md`.
 - Use `temperature_hold(target_c=..., hold_seconds=...)` for short single-setpoint waits. Its default `hold_policy="timed_capture"` finishes on schedule and reports a warning if PID excursions occurred. Use `hold_policy="stable"` when the hold must remain within tolerance continuously; excursions reset the stability interval and may cause a timeout.
 - Use the high-level temperature tools for setting, holding, cooling down, and curves. Do not call `module_call(module="temperature", method="set_temperature", ...)` unless the user explicitly asks for low-level debugging; its Python argument names are not the MCP interface.
 - Temperature holds and melting-curve steps default to `tolerance_c=0.2`: the tool sets the target, waits until the measured temperature is within 0.2 C of the target, then starts counting `hold_seconds`. Only override this when the user explicitly asks for a different stability window.

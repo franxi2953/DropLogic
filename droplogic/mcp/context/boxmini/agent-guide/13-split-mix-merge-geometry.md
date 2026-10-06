@@ -1,4 +1,5 @@
 ## Split, Mix, And Merge Geometry
+Use this shard for split, mix, and merge geometry. General planning/execution sequencing belongs to shard 06; route blockers belong to shard 14.
 These primitives only update the logical plan. Inspect the primitive result, including its embedded plan summary; do not make a redundant `plan_summary()` call unless required evidence is missing or ambiguous. Treat `ok=false`, `primitive_validation.ok=false`, `result=null`, or `planning_success=false` as failure: do not execute, continue, or use it as completion evidence.
 
 State integrity:
