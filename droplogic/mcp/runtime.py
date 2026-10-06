@@ -51,10 +51,6 @@ from droplogic.utils.drop_vision.imaging_capture import (
     snapshot_capture_settings,
 )
 from droplogic.utils.window_manager import get_window_status
-from droplogic.hardware.modules.electrode_matrix.voltage_profiles import (
-    enforce_voltage_profile,
-    preset_voltage_values,
-)
 
 
 class DropLogicMCPError(RuntimeError):
@@ -75,6 +71,10 @@ class DropLogicMCPRuntime:
         "2": ("medium", 1000.0, 10000.0),
         "3": ("fast", 5000.0, 100000.0),
     }
+    # Long routes are only rejected for narrow, one-dimensional footprints.
+    # Those droplets have little lateral stability and must be observed in
+    # short cardinal segments unless the operator explicitly overrides it.
+    LONG_NARROW_MOVE_DISTANCE = 10
     STAGE_MOTION_SPEEDS = {
         "slow": ("slow", 1000.0, 10000.0),
         "medium": ("medium", 5000.0, 100000.0),
@@ -1035,8 +1035,7 @@ class DropLogicMCPRuntime:
                 self._experiment_state.stop()
             except Exception:
                 pass
-        owner = self.system if hasattr(self.system, "_runtime_state_file") else None
-        self._experiment_state = LatestExperiment(self.config_file, runtime_state_owner=owner)
+        self._experiment_state = LatestExperiment(self.config_file)
         self._experiment_restore_error = None
 
     def _automatic_experiment_snapshot(self):
@@ -1162,19 +1161,11 @@ class DropLogicMCPRuntime:
     def restore_latest_experiment(self) -> Dict[str, Any]:
         """Restore the durable plan and droplets into the live AdvancedDrop runtime."""
         self.require_system()
-        owner = self.require_system()
-        if not hasattr(owner, "_runtime_state_file"):
-            owner = None
-        state = self._experiment_state or LatestExperiment(self.config_file, runtime_state_owner=owner)
+        state = self._experiment_state or LatestExperiment(self.config_file)
         self._experiment_state = state
         if not state.restore_required:
             return {"ok": False, "reason": "no_saved_experiment", "experiment_state": self.experiment_state_status()}
-        if state._runtime_state_owner is not None:
-            payload = state._runtime_state_owner._runtime_experiment_snapshot()
-        else:
-            payload = read_checkpoint(state.path)
-        if payload is None:
-            raise DropLogicMCPError("Saved experiment payload is missing from the unified runtime state.")
+        payload = read_checkpoint(state.path)
         return self._restore_checkpoint_payload(payload, restore_hardware=True)
 
     def save_runtime_checkpoint(self, output_path: str) -> Dict[str, Any]:
@@ -1564,7 +1555,6 @@ class DropLogicMCPRuntime:
             "targets_reached": plan.get("targets_reached"),
             "event_count": len(plan.get("events") or []),
             "trajectories": plan.get("trajectories"),
-            "transport_warnings": plan.get("transport_warnings", []),
         }
 
     def _compact_droplets_status(self, droplets: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -1841,38 +1831,20 @@ class DropLogicMCPRuntime:
         elif len(voltage_values) != 9:
             raise DropLogicMCPError("values must contain 1, 4, or 9 voltage values.")
         voltage_values = [max(0, min(255, int(value))) for value in voltage_values]
-        if self.system_name in {"boxmini", "dmlite"} and any(voltage_values[4:]):
-            raise DropLogicMCPError(
-                "This DMLite matrix has only V1-V4; V5-V9 must be 0. "
-                "Use a four-value profile or a nine-value profile ending in five zeros."
-            )
 
-        observed = self._enforce_matrix_voltage(voltage_values, "manual voltage")
+        system = self.require_system()
+        result = system.update_state("electrode_matrix.voltage", voltage_values)
+        if hasattr(system, "set_cached_state"):
+            try:
+                system.set_cached_state("electrode_matrix.initial_voltages", voltage_values)
+            except Exception:
+                pass
         return {
             "ok": True,
             "values": voltage_values,
-            "observed": observed,
+            "update_state": self.to_jsonable(result),
             "status": self.matrix_voltage_status(),
         }
-
-    def _enforce_matrix_voltage(self, values: List[int], name: str) -> List[int]:
-        from droplogic.utils.drop_vision.imaging_capture import _wait_for_hardware_queue
-
-        system = self.require_system()
-        module = getattr(system, "electrode_matrix", None)
-        if module is None or not callable(getattr(module, "_query_voltage", None)):
-            raise DropLogicMCPError("Matrix hardware voltage readback is unavailable")
-
-        def command(target):
-            started_at = time.time()
-            result = system.update_state("electrode_matrix.voltage", target)
-            if result is False or (isinstance(result, dict) and result.get("success") is False):
-                raise RuntimeError("Matrix voltage command rejected")
-            if not _wait_for_hardware_queue(system, timeout=35, started_at=started_at):
-                raise RuntimeError("Matrix voltage command failed or timed out")
-
-        readback = getattr(module, "_query_voltage_once", module._query_voltage)
-        return enforce_voltage_profile(command, readback, values, name=name)
 
     def set_matrix_cells(
         self,
@@ -4553,7 +4525,7 @@ class DropLogicMCPRuntime:
         height: Optional[int] = None,
         shape: Optional[Iterable[Iterable[int]]] = None,
     ) -> Dict[str, Any]:
-        """Append a center-anchored footprint reshape after earlier frames execute."""
+        """Append a footprint contraction after all earlier frames execute."""
         advanced_drop = self.require_advanced_drop()
         origin_tuple = self._pair(origin, "origin")
         if shape is None:
@@ -5389,6 +5361,7 @@ class DropLogicMCPRuntime:
         planning_timeout: Optional[float] = None,
         background: bool = False,
         allow_long_sync: bool = False,
+        force_long_move: bool = False,
         options: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
@@ -5401,6 +5374,7 @@ class DropLogicMCPRuntime:
             "mode": mode,
             "remove_duplicate_frames": bool(remove_duplicate_frames),
             "allow_long_sync": bool(allow_long_sync),
+            "force_long_move": bool(force_long_move),
             **planner_options,
         }
         if planning_timeout is not None:
@@ -5427,6 +5401,62 @@ class DropLogicMCPRuntime:
                 )
         return result
 
+    def _long_narrow_move_diagnostics(
+        self, plan: Any, advanced_drop: Any, start_frame: int = 0
+    ) -> List[Dict[str, Any]]:
+        """Return unsafe long routes for droplets with a one-cell-wide footprint."""
+        trajectories = getattr(plan, "droplet_trajectories", {}) or {}
+        droplets_by_id = {}
+        for droplet in list(getattr(advanced_drop, "droplets", []) or []):
+            try:
+                droplets_by_id[int(droplet.id)] = droplet
+            except (AttributeError, TypeError, ValueError):
+                continue
+        diagnostics = []
+        for raw_id, raw_trajectory in trajectories.items():
+            try:
+                droplet_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            points = list(raw_trajectory or [])[max(0, int(start_frame)):]
+            if len(points) < 2:
+                continue
+            distance = 0
+            previous = None
+            for point in points:
+                try:
+                    current = (int(point[0]), int(point[1]))
+                except (TypeError, ValueError, IndexError):
+                    previous = None
+                    continue
+                if previous is not None:
+                    distance += abs(current[0] - previous[0]) + abs(current[1] - previous[1])
+                previous = current
+            if distance < self.LONG_NARROW_MOVE_DISTANCE:
+                continue
+            droplet = droplets_by_id.get(droplet_id)
+            cells = list(getattr(droplet, "shape", None) or []) if droplet is not None else []
+            if not cells:
+                continue
+            try:
+                rows = [int(cell[0]) for cell in cells]
+                cols = [int(cell[1]) for cell in cells]
+            except (TypeError, ValueError, IndexError):
+                continue
+            height = max(rows) - min(rows) + 1
+            width = max(cols) - min(cols) + 1
+            if height != 1 and width != 1:
+                continue
+            diagnostics.append({
+                "droplet_id": droplet_id,
+                "distance": distance,
+                "shape_dimensions": [height, width],
+                "electrode_count": len(cells),
+                "start": self.to_jsonable(points[0]),
+                "end": self.to_jsonable(points[-1]),
+            })
+        return sorted(diagnostics, key=lambda item: item["droplet_id"])
+
     def _sanitize_plan_move_options(
         self,
         options: Optional[Dict[str, Any]] = None,
@@ -5452,11 +5482,11 @@ class DropLogicMCPRuntime:
     def plan_reservoir_extraction(
         self,
         reservoir_droplet_id: int,
-        split_mode: str = "1to2",
+        split_mode: str = "linear",
         steps: Optional[Iterable[int]] = None,
         split_size: Optional[Any] = None,
         new_droplet_id: Optional[int] = None,
-        halo_size: int = 2,
+        halo_size: int = 0,
         separation_steps: int = 3,
         linear_drops_number: Optional[int] = None,
         linear_offset: Optional[int] = None,
@@ -5473,24 +5503,6 @@ class DropLogicMCPRuntime:
         **kwargs: Any,
     ) -> Dict[str, Any]:
         """Plan extraction from a reservoir; does not execute hardware."""
-        if str(split_mode).lower() == "1to2" and split_size is not None:
-            normalized_size = self._size_or_shape(split_size, "split_size")
-            if isinstance(normalized_size, tuple):
-                product_height, product_width = normalized_size
-            else:
-                if not normalized_size:
-                    raise DropLogicMCPError("split_size must contain product electrodes")
-                rows = [row for row, _ in normalized_size]
-                cols = [col for _, col in normalized_size]
-                product_height = max(rows) - min(rows) + 1
-                product_width = max(cols) - min(cols) + 1
-            if product_height < 1 or product_width < 1:
-                raise DropLogicMCPError("split_size dimensions must be positive")
-            if max(product_height, product_width) > 2 * min(product_height, product_width):
-                raise DropLogicMCPError(
-                    "1to2 products need a compact footprint. Avoid long strips such as 1x5 or 1x7; "
-                    "choose a near-square rectangle or compact explicit shape."
-                )
         arguments = {
             "reservoir_droplet_id": int(reservoir_droplet_id),
             "split_mode": split_mode,
@@ -5810,7 +5822,7 @@ class DropLogicMCPRuntime:
             "result_compact",
             "next_step",
             "move_validation",
-            "transport_warnings",
+            "long_move_warning",
         ):
             if key in result:
                 compact[key] = self._summarize_state_value(result.get(key))
@@ -5909,6 +5921,7 @@ class DropLogicMCPRuntime:
                 ]
             call_arguments = dict(arguments)
             call_arguments.pop("allow_long_sync", None)
+            force_long_move = bool(call_arguments.pop("force_long_move", False))
             return_full_result = bool(call_arguments.pop("return_full_result", False))
             if return_full_result and allow_full_result_override:
                 compact_result = False
@@ -5952,6 +5965,42 @@ class DropLogicMCPRuntime:
                     }
             try:
                 result = func(**call_arguments)
+                if method == "move":
+                    planned = result if self._looks_like_droplet_plan(result) else getattr(advanced_drop, "plan", None)
+                    narrow_moves = self._long_narrow_move_diagnostics(
+                        planned,
+                        advanced_drop,
+                        start_frame=max(0, len(getattr(plan_snapshot, "frames", []) or []) - 1),
+                    )
+                    if narrow_moves and not force_long_move:
+                        message = (
+                            "plan_move rejected a long route for one-electrode-wide droplet(s). "
+                            "Execute short cardinal segments with transport_checkpoint_schedule, "
+                            "verify each segment, and continue only after confirmation. Pass "
+                            "force_long_move=true only when the operator explicitly accepts this risk. "
+                            f"affected={json.dumps(narrow_moves, ensure_ascii=False, sort_keys=True)}"
+                        )
+                        payload = {
+                            "ok": False,
+                            "method": "plan_move",
+                            "arguments": self.to_jsonable(arguments),
+                            "reason": "long_narrow_move_requires_checkpoints",
+                            "error": {
+                                "type": "UnsafeLongNarrowMove",
+                                "message": message,
+                                "cause": "A droplet with one dimension of one electrode was planned for a long transport.",
+                            },
+                            "affected_droplets": self.to_jsonable(narrow_moves),
+                            "retry": {
+                                "allowed": True,
+                                "tool": "plan_move",
+                                "arguments": {**self.to_jsonable(arguments), "force_long_move": True},
+                                "instruction": "Prefer checkpointed cardinal segments and visual verification. Use force_long_move=true only for an intentional operator-approved override.",
+                            },
+                        }
+                        if rollback_on_invalid_plan:
+                            self._restore_advanced_drop_planning_snapshot(advanced_drop, plan_snapshot, droplets_snapshot)
+                        raise DropLogicMCPError(message, payload=payload)
             except Exception as exc:
                 if rollback_on_invalid_plan:
                     self._restore_advanced_drop_planning_snapshot(
@@ -5959,11 +6008,9 @@ class DropLogicMCPRuntime:
                         plan_snapshot,
                         droplets_snapshot,
                     )
-                payload = self._advanced_drop_failure_payload(
-                    method,
-                    arguments,
-                    exc,
-                )
+                payload = getattr(exc, "payload", None)
+                if not isinstance(payload, dict):
+                    payload = self._advanced_drop_failure_payload(method, arguments, exc)
                 raise DropLogicMCPError(
                     self._format_advanced_drop_failure(payload),
                     payload=payload,
@@ -5987,6 +6034,18 @@ class DropLogicMCPRuntime:
                 "droplets": droplets_summary,
                 "plan": plan_summary,
             }
+            if method == "move" and force_long_move:
+                forced_moves = self._long_narrow_move_diagnostics(
+                    result_plan,
+                    advanced_drop,
+                    start_frame=max(0, len(getattr(plan_snapshot, "frames", []) or []) - 1),
+                )
+                if forced_moves:
+                    response["long_move_warning"] = {
+                        "overridden": True,
+                        "affected_droplets": self.to_jsonable(forced_moves),
+                        "message": "force_long_move=true bypassed the long narrow-droplet safety gate. Execute checkpointed segments and verify before continuing.",
+                    }
             if method == "move":
                 move_validation = self._validate_move_result(
                     droplets_summary,
@@ -5994,7 +6053,6 @@ class DropLogicMCPRuntime:
                 )
                 response["ok"] = bool(move_validation.get("ok"))
                 response["move_validation"] = move_validation
-                response["transport_warnings"] = plan_summary.get("transport_warnings", [])
             elif method in self.PLAN_PRIMITIVE_METHODS:
                 primitive_validation = self._validate_planning_primitive_result(
                     method,
@@ -6191,7 +6249,7 @@ class DropLogicMCPRuntime:
             f"AdvancedDrop tool '{payload.get('method')}' failed. "
             f"arguments={json.dumps(payload.get('arguments') or {}, ensure_ascii=False, sort_keys=True)}; "
             f"reason={payload.get('reason') or (payload.get('diagnostics') or {}).get('reason') or error.get('type')}; "
-            f"cause={error.get('cause') or error.get('message')}; "
+            f"cause={error.get('message') or error.get('cause')}; "
             f"retry {retry.get('tool')} "
             f"arguments={json.dumps(retry.get('arguments') or {}, ensure_ascii=False, sort_keys=True)}: "
             f"{retry.get('instruction')}"
@@ -6656,13 +6714,6 @@ class DropLogicMCPRuntime:
             return None
         if plan_summary.get("planning_success") is False:
             return "Planning did not fully succeed; inspect plan_summary and fix the plan before executing."
-        if method == "move" and plan_summary.get("transport_warnings"):
-            return (
-                "Long transport: call transport_checkpoint_schedule for the warned droplet IDs "
-                "before execution, then execute and verify each recommended checkpoint instead "
-                "of running straight to the final frame. Stops apply to all moving droplets; "
-                "do not rewind the global plan to recover a single missing droplet."
-            )
         frame_count = plan_summary.get("frame_count")
         frame_text = f"frame {int(frame_count) - 1}" if isinstance(frame_count, int) and frame_count > 0 else "the segment target frame"
         return (
@@ -6677,12 +6728,8 @@ class DropLogicMCPRuntime:
         droplet_ids: Optional[List[int]] = None,
         save_frames_path: Optional[str] = None,
         debug: bool = False,
-        verify_voltage: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Run AdvancedDrop droplet verification."""
-        refresh = getattr(self.require_system(), "refresh_presets", None)
-        if callable(refresh):
-            refresh()
         advanced_drop = self.require_advanced_drop()
         if save_frames_path:
             save_frames_path = self._resolve_capture_directory(
@@ -6694,7 +6741,6 @@ class DropLogicMCPRuntime:
             droplet_ids=droplet_ids,
             save_frames_path=save_frames_path,
             debug=debug,
-            verify_voltage=verify_voltage,
         )
         validation_results = None
         frame_files = None
@@ -6714,21 +6760,6 @@ class DropLogicMCPRuntime:
             "stage_movements": self.to_jsonable(stage_movements),
             "droplets": self.to_jsonable(advanced_drop.droplets.get_droplets_summary()),
         }
-
-    def apply_voltage_preset(self, name: str) -> Dict[str, Any]:
-        """Apply a named voltage preset, rereading config.json first."""
-        system = self.require_system()
-        refresh = getattr(system, "refresh_presets", None)
-        if callable(refresh):
-            refresh()
-        values = preset_voltage_values(system.state, name)
-        observed = self._enforce_matrix_voltage(values, name)
-        return {"ok": True, "name": name, "values": values, "observed": observed}
-
-    def reload_presets(self) -> Dict[str, Any]:
-        """Refresh in-memory presets after a dashboard config edit."""
-        presets = self.require_system().refresh_presets()
-        return {"ok": True, "categories": list(presets)}
 
     def detect_condensates(
         self,
@@ -7098,8 +7129,6 @@ class DropLogicMCPRuntime:
                     "the segment. Pause at a breakpoint and verify deliberately."
                 )
 
-            if getattr(self.system, "electrode_matrix", None) is not None:
-                self.apply_voltage_preset("RunVoltage")
             executor.start(
                 frame_delay=frame_delay,
                 verify_positions=effective_verify_positions,
@@ -7754,8 +7783,6 @@ class DropLogicMCPRuntime:
                 "reduce the batch size or add waypoints, then replan. "
                 "Use allow_failed_plan=true only for explicit supervised debugging."
             )
-        if getattr(self.system, "electrode_matrix", None) is not None:
-            self.apply_voltage_preset("RunVoltage")
         executor.resume()
         return self.to_jsonable(executor.status())
 
@@ -8681,35 +8708,153 @@ class DropLogicMCPRuntime:
             "conflicts_resolved": self.to_jsonable(
                 getattr(plan, "conflicts_resolved", []) or []
             ),
-            "transport_warnings": self.to_jsonable(getattr(plan, "transport_warnings", [])),
         }
 
     def transport_checkpoint_schedule(
-        self, droplet_ids: Optional[List[int]] = None, checkpoint_distance: int = 10,
-        include_initial: bool = True, include_final: bool = True,
-        start_frame: Optional[int] = None,
+        self,
+        droplet_ids: Optional[List[int]] = None,
+        checkpoint_distance: int = 10,
+        include_initial: bool = True,
+        include_final: bool = True,
     ) -> Dict[str, Any]:
-        """Recommend remaining transport stops; calculation lives in AdvancedDrop.move.
+        """Build a read-only verification schedule for long transports.
 
-        By default include the last applied frame as an initial verification point,
-        then the unexecuted tail. This neither modifies the plan nor touches hardware.
+        Distances are measured in Manhattan electrode steps along each stored
+        trajectory. The returned frames can be executed one at a time with
+        ``execute_segment_to_breakpoint`` and verified before continuing.
+        This method never mutates the plan or touches hardware.
         """
-        advanced_drop = self.require_advanced_drop()
+        advanced_drop = getattr(getattr(self, "system", None), "advanced_drop", None)
         plan = getattr(advanced_drop, "plan", None)
-        if plan is None or not len(getattr(plan, "frames", []) or []):
-            raise DropLogicMCPError("The current plan has no frames for transport checkpoints.")
-        if start_frame is None:
-            executor = getattr(advanced_drop, "executor", None)
-            cursor = int(getattr(getattr(executor, "state", executor), "current_frame", 0) or 0)
-            start_frame = min(max(0, cursor - 1), len(plan.frames) - 1)
+        if plan is None:
+            raise DropLogicMCPError("No plan is available for transport checkpoints.")
+
         try:
-            return advanced_drop.transport_checkpoint_schedule(
-                droplet_ids=droplet_ids, checkpoint_distance=checkpoint_distance,
-                include_initial=include_initial, include_final=include_final,
-                start_frame=start_frame,
+            distance = int(checkpoint_distance)
+        except (TypeError, ValueError) as exc:
+            raise DropLogicMCPError("checkpoint_distance must be a positive integer.") from exc
+        if distance < 1:
+            raise DropLogicMCPError("checkpoint_distance must be at least 1 electrode step.")
+
+        frame_count = len(getattr(plan, "frames", []) or [])
+        if frame_count <= 0:
+            raise DropLogicMCPError("The current plan has no frames for transport checkpoints.")
+
+        trajectories: Dict[int, List[Tuple[int, int]]] = {}
+        for raw_id, raw_trajectory in (getattr(plan, "droplet_trajectories", {}) or {}).items():
+            try:
+                droplet_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            parsed: List[Tuple[int, int]] = []
+            for point in list(raw_trajectory or []):
+                if not isinstance(point, (list, tuple)) or len(point) < 2:
+                    continue
+                try:
+                    parsed.append((int(point[0]), int(point[1])))
+                except (TypeError, ValueError):
+                    continue
+            if parsed:
+                trajectories[droplet_id] = parsed
+
+        if droplet_ids is None:
+            selected_ids = sorted(trajectories)
+        else:
+            try:
+                selected_ids = sorted({int(value) for value in droplet_ids})
+            except (TypeError, ValueError) as exc:
+                raise DropLogicMCPError("droplet_ids must contain integer IDs.") from exc
+            missing = [value for value in selected_ids if value not in trajectories]
+            if missing:
+                raise DropLogicMCPError(f"No trajectory is available for droplet IDs: {missing}.")
+        if not selected_ids:
+            raise DropLogicMCPError("No droplet trajectories are available for transport checkpoints.")
+
+        active_by_frame = list(getattr(plan, "active_droplets_per_frame", []) or [])
+        checkpoints: Dict[int, Dict[str, Any]] = {}
+
+        def add_checkpoint(frame_index: int, ids: List[int], reason: str) -> None:
+            frame_index = max(0, min(int(frame_index), frame_count - 1))
+            entry = checkpoints.setdefault(
+                frame_index,
+                {"droplet_ids": set(), "reasons": set()},
             )
-        except ValueError as exc:
-            raise DropLogicMCPError(str(exc)) from exc
+            entry["droplet_ids"].update(ids)
+            entry["reasons"].add(reason)
+
+        def active_ids_at(frame_index: int, ids: List[int]) -> List[int]:
+            if not active_by_frame or frame_index >= len(active_by_frame):
+                return list(ids)
+            active = {int(value) for value in active_by_frame[frame_index]}
+            return [value for value in ids if value in active]
+
+        if include_initial:
+            initial_ids = active_ids_at(0, selected_ids)
+            if initial_ids:
+                add_checkpoint(0, initial_ids, "initial")
+
+        for droplet_id in selected_ids:
+            trajectory = trajectories[droplet_id]
+            cumulative = 0
+            next_threshold = distance
+            previous = trajectory[0]
+            for frame_index, point in enumerate(trajectory[:frame_count]):
+                if frame_index > 0:
+                    cumulative += abs(point[0] - previous[0]) + abs(point[1] - previous[1])
+                previous = point
+                while cumulative >= next_threshold:
+                    if droplet_id in active_ids_at(frame_index, [droplet_id]):
+                        add_checkpoint(frame_index, [droplet_id], "distance")
+                    next_threshold += distance
+
+        if include_final:
+            final_frame = frame_count - 1
+            final_ids = active_ids_at(final_frame, selected_ids)
+            if final_ids:
+                add_checkpoint(final_frame, final_ids, "final")
+
+        result_checkpoints = []
+        for frame_index in sorted(checkpoints):
+            entry = checkpoints[frame_index]
+            ids = sorted(entry["droplet_ids"])
+            positions = {}
+            distances = {}
+            for droplet_id in ids:
+                trajectory = trajectories[droplet_id]
+                point_index = min(frame_index, len(trajectory) - 1)
+                positions[str(droplet_id)] = list(trajectory[point_index])
+                cumulative = 0
+                for left, right in zip(trajectory[:point_index], trajectory[1 : point_index + 1]):
+                    cumulative += abs(right[0] - left[0]) + abs(right[1] - left[1])
+                distances[str(droplet_id)] = cumulative
+            result_checkpoints.append(
+                {
+                    "frame_number": frame_index,
+                    "droplet_ids": ids,
+                    "expected_positions": positions,
+                    "distance_travelled": distances,
+                    "reasons": sorted(entry["reasons"]),
+                }
+            )
+
+        return {
+            "ok": True,
+            "frame_count": frame_count,
+            "droplet_ids": selected_ids,
+            "checkpoint_distance": distance,
+            "destination_positions": {
+                str(droplet_id): list(trajectories[droplet_id][-1])
+                for droplet_id in selected_ids
+            },
+            "checkpoint_count": len(result_checkpoints),
+            "checkpoints": result_checkpoints,
+            "next": (
+                "Execute each checkpoint frame with execute_segment_to_breakpoint, then "
+                "call verify_droplets(frame_idx=frame_number, droplet_ids=droplet_ids). "
+                "If any result is false, stop before the next segment and recover from "
+                "the last confirmed frame."
+            ),
+        }
 
     def execution_scene(
         self,
@@ -10695,11 +10840,7 @@ class DropLogicMCPRuntime:
         return "fixed_stage", self._normalize_stage_position(fixed_stage_position)
 
     def _get_named_preset(self, *keys: str) -> Dict[str, Any]:
-        system = self.require_system()
-        refresh = getattr(system, "refresh_presets", None)
-        if callable(refresh):
-            refresh()
-        state = getattr(system, "state", {}) or {}
+        state = getattr(self.require_system(), "state", {}) or {}
         current = state.get("presets", {})
         for key in keys:
             if not isinstance(current, dict) or key not in current:
