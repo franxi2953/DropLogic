@@ -146,10 +146,10 @@ def test_warning_reaches_actual_mcp_plan_move_response():
     runtime.system = system
     advanced = AdvancedDrop(system)
     advanced.droplets.create_droplet(7, (5, 2), (5, 18), width=1, height=1)
-    result = runtime.plan_move()
-    assert result['ok'] is True
-    assert result['transport_warnings'][0]['droplets'] == [{'droplet_id': 7, 'distance': 16}]
-    assert 'transport_checkpoint_schedule' in result['next_step']
+    with pytest.raises(DropLogicMCPError, match='long route') as error:
+        runtime.plan_move()
+    assert error.value.payload['reason'] == 'long_narrow_move_requires_checkpoints'
+    assert error.value.payload['retry']['arguments']['force_long_move'] is True
 
 
 def test_real_background_move_exposes_warning_after_job_completion():
@@ -164,7 +164,6 @@ def test_real_background_move_exposes_warning_after_job_completion():
     assert not runtime._advanced_drop_job_thread.is_alive()
     status = runtime.advanced_drop_job_status()
     assert status['job_id'] == started['job_id']
-    assert status['ok'] is True
+    assert status['ok'] is False
     assert status['completed'] is True
-    assert status['result']['transport_warnings'][0]['droplets'][0]['distance'] == 16
-    assert 'transport_checkpoint_schedule' in status['next_step']
+    assert status['error']['reason'] == 'long_narrow_move_requires_checkpoints'
