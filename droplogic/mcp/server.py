@@ -1011,6 +1011,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         planning_timeout: Optional[float] = None,
         background: bool = False,
         allow_long_sync: bool = False,
+        force_long_move: bool = False,
         options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Plan movement; reject long one-electrode-wide routes unless explicitly forced."""
@@ -1021,6 +1022,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             planning_timeout=planning_timeout,
             background=background,
             allow_long_sync=allow_long_sync,
+            force_long_move=force_long_move,
             options=options,
         )
 

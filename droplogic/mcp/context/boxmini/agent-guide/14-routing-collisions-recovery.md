@@ -16,6 +16,13 @@ Target and batch discipline:
 - Keep routes away from exact cartridge borders whenever possible. Edge-near final positions may be necessary, but approach them through open intermediate targets with margin beyond footprint and vital space.
 
 Collisions and staged routing:
+- A long route for a droplet with a one-electrode-wide dimension is unsafe by
+  default. `plan_move` rejects it before accepting the plan; use short
+  horizontal/vertical segments with `transport_checkpoint_schedule`, execute,
+  and verify before continuing. Only an intentional operator-approved
+  `force_long_move=true` may override that rejection, and the affected droplet
+  still needs checkpoints. This rule is per droplet, not a blanket rejection
+  of unrelated droplets in the same batch.
 - SIPP reserves every active droplet's current/initial footprint. It cannot assume one droplet may enter another active start footprint merely because that blocker will leave later in the same call.
 - For swaps, crossings, reordering, or a target/vital space overlapping another current footprint, first move blockers to explicit parking positions, execute and inspect that segment, then route to final targets in later batches.
 - For visual crossing tests, create staging lanes or parking space before crossing near the center. A correct crossing may require multiple executed segments.

@@ -53,6 +53,18 @@ This shard owns the plan -> execute -> wait -> verify loop. Use shard 14 for rou
 
 ## Batching And Recovery
 
+- `plan_move` rejects a route whose actual Manhattan travel is long (roughly
+  `10` or more electrode steps) when the affected droplet is one-electrode
+  wide in either dimension: `1x1`, `1xN`, or `Nx1`. The rejection applies to
+  that droplet only and leaves the plan rolled back. Treat the returned IDs,
+  distance, and dimensions as a required safety diagnosis.
+- The normal recovery is to route that droplet in short cardinal segments:
+  call `transport_checkpoint_schedule`, execute one checkpoint, verify the
+  listed droplet, and continue from the last confirmed frame. Do not bypass
+  this gate casually. `force_long_move=true` is an explicit operator-approved
+  override for `plan_move`, and its result carries a warning; use it only when
+  the operator accepts the risk and still perform visual checkpoints.
+
 - Keep physical movement batches at `5-10` active droplets, preferring `5` for dense, crossing, or large-footprint layouts. Follow target-validation warnings instead of overriding them.
 - For a large coordinated move within that batch limit, use `plan_move(planning_timeout=1200, background=true)`, then wait on `planning_job_status()` at its returned interval. Split larger requests into executed batches instead of increasing the timeout.
 - Do not put labels, checkpoints, notes, or other metadata in `plan_move(options=...)`; unknown options are ignored and reported.

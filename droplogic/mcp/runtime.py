@@ -71,6 +71,10 @@ class DropLogicMCPRuntime:
         "2": ("medium", 1000.0, 10000.0),
         "3": ("fast", 5000.0, 100000.0),
     }
+    # Long routes are only rejected for narrow, one-dimensional footprints.
+    # Those droplets have little lateral stability and must be observed in
+    # short cardinal segments unless the operator explicitly overrides it.
+    LONG_NARROW_MOVE_DISTANCE = 10
     STAGE_MOTION_SPEEDS = {
         "slow": ("slow", 1000.0, 10000.0),
         "medium": ("medium", 5000.0, 100000.0),
@@ -5357,6 +5361,7 @@ class DropLogicMCPRuntime:
         planning_timeout: Optional[float] = None,
         background: bool = False,
         allow_long_sync: bool = False,
+        force_long_move: bool = False,
         options: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
@@ -5369,6 +5374,7 @@ class DropLogicMCPRuntime:
             "mode": mode,
             "remove_duplicate_frames": bool(remove_duplicate_frames),
             "allow_long_sync": bool(allow_long_sync),
+            "force_long_move": bool(force_long_move),
             **planner_options,
         }
         if planning_timeout is not None:
@@ -5394,6 +5400,62 @@ class DropLogicMCPRuntime:
                     option_note=note,
                 )
         return result
+
+    def _long_narrow_move_diagnostics(
+        self, plan: Any, advanced_drop: Any
+    ) -> List[Dict[str, Any]]:
+        """Return unsafe long routes for droplets with a one-cell-wide footprint."""
+        trajectories = getattr(plan, "droplet_trajectories", {}) or {}
+        droplets_by_id = {}
+        for droplet in list(getattr(advanced_drop, "droplets", []) or []):
+            try:
+                droplets_by_id[int(droplet.id)] = droplet
+            except (AttributeError, TypeError, ValueError):
+                continue
+        diagnostics = []
+        for raw_id, raw_trajectory in trajectories.items():
+            try:
+                droplet_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            points = list(raw_trajectory or [])
+            if len(points) < 2:
+                continue
+            distance = 0
+            previous = None
+            for point in points:
+                try:
+                    current = (int(point[0]), int(point[1]))
+                except (TypeError, ValueError, IndexError):
+                    previous = None
+                    continue
+                if previous is not None:
+                    distance += abs(current[0] - previous[0]) + abs(current[1] - previous[1])
+                previous = current
+            if distance < self.LONG_NARROW_MOVE_DISTANCE:
+                continue
+            droplet = droplets_by_id.get(droplet_id)
+            cells = list(getattr(droplet, "shape", None) or []) if droplet is not None else []
+            if not cells:
+                continue
+            try:
+                rows = [int(cell[0]) for cell in cells]
+                cols = [int(cell[1]) for cell in cells]
+            except (TypeError, ValueError, IndexError):
+                continue
+            height = max(rows) - min(rows) + 1
+            width = max(cols) - min(cols) + 1
+            if height != 1 and width != 1:
+                continue
+            diagnostics.append({
+                "droplet_id": droplet_id,
+                "distance": distance,
+                "shape_dimensions": [height, width],
+                "electrode_count": len(cells),
+                "start": self.to_jsonable(points[0]),
+                "end": self.to_jsonable(points[-1]),
+            })
+        return sorted(diagnostics, key=lambda item: item["droplet_id"])
 
     def _sanitize_plan_move_options(
         self,
@@ -5760,6 +5822,7 @@ class DropLogicMCPRuntime:
             "result_compact",
             "next_step",
             "move_validation",
+            "long_move_warning",
         ):
             if key in result:
                 compact[key] = self._summarize_state_value(result.get(key))
@@ -5858,6 +5921,7 @@ class DropLogicMCPRuntime:
                 ]
             call_arguments = dict(arguments)
             call_arguments.pop("allow_long_sync", None)
+            force_long_move = bool(call_arguments.pop("force_long_move", False))
             return_full_result = bool(call_arguments.pop("return_full_result", False))
             if return_full_result and allow_full_result_override:
                 compact_result = False
@@ -5901,6 +5965,38 @@ class DropLogicMCPRuntime:
                     }
             try:
                 result = func(**call_arguments)
+                if method == "move":
+                    planned = result if self._looks_like_droplet_plan(result) else getattr(advanced_drop, "plan", None)
+                    narrow_moves = self._long_narrow_move_diagnostics(planned, advanced_drop)
+                    if narrow_moves and not force_long_move:
+                        message = (
+                            "plan_move rejected a long route for one-electrode-wide droplet(s). "
+                            "Execute short cardinal segments with transport_checkpoint_schedule, "
+                            "verify each segment, and continue only after confirmation. Pass "
+                            "force_long_move=true only when the operator explicitly accepts this risk. "
+                            f"affected={json.dumps(narrow_moves, ensure_ascii=False, sort_keys=True)}"
+                        )
+                        payload = {
+                            "ok": False,
+                            "method": "plan_move",
+                            "arguments": self.to_jsonable(arguments),
+                            "reason": "long_narrow_move_requires_checkpoints",
+                            "error": {
+                                "type": "UnsafeLongNarrowMove",
+                                "message": message,
+                                "cause": "A droplet with one dimension of one electrode was planned for a long transport.",
+                            },
+                            "affected_droplets": self.to_jsonable(narrow_moves),
+                            "retry": {
+                                "allowed": True,
+                                "tool": "plan_move",
+                                "arguments": {**self.to_jsonable(arguments), "force_long_move": True},
+                                "instruction": "Prefer checkpointed cardinal segments and visual verification. Use force_long_move=true only for an intentional operator-approved override.",
+                            },
+                        }
+                        if rollback_on_invalid_plan:
+                            self._restore_advanced_drop_planning_snapshot(advanced_drop, plan_snapshot, droplets_snapshot)
+                        raise DropLogicMCPError(message, payload=payload)
             except Exception as exc:
                 if rollback_on_invalid_plan:
                     self._restore_advanced_drop_planning_snapshot(
@@ -5908,11 +6004,9 @@ class DropLogicMCPRuntime:
                         plan_snapshot,
                         droplets_snapshot,
                     )
-                payload = self._advanced_drop_failure_payload(
-                    method,
-                    arguments,
-                    exc,
-                )
+                payload = getattr(exc, "payload", None)
+                if not isinstance(payload, dict):
+                    payload = self._advanced_drop_failure_payload(method, arguments, exc)
                 raise DropLogicMCPError(
                     self._format_advanced_drop_failure(payload),
                     payload=payload,
@@ -5936,6 +6030,14 @@ class DropLogicMCPRuntime:
                 "droplets": droplets_summary,
                 "plan": plan_summary,
             }
+            if method == "move" and force_long_move:
+                forced_moves = self._long_narrow_move_diagnostics(result_plan, advanced_drop)
+                if forced_moves:
+                    response["long_move_warning"] = {
+                        "overridden": True,
+                        "affected_droplets": self.to_jsonable(forced_moves),
+                        "message": "force_long_move=true bypassed the long narrow-droplet safety gate. Execute checkpointed segments and verify before continuing.",
+                    }
             if method == "move":
                 move_validation = self._validate_move_result(
                     droplets_summary,
