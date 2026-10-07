@@ -338,7 +338,7 @@ class DropLogicMCPRuntime:
         self._real_hardware_lock_handle = None
         self._real_hardware_lock_path: Optional[str] = None
         self._real_hardware_lock_system: Optional[str] = None
-        self.dashboard_scene_path = os.environ.get("DROPLOGIC_DASHBOARD_SCENE_PATH")
+        self.dashboard_scene_path = (os.environ.get("DROPLOGIC_HARNESS_SCENE_PATH") or os.environ.get("DROPLOGIC_DASHBOARD_SCENE_PATH"))
         self.dashboard_stage_path = (
             os.path.join(os.path.dirname(self.dashboard_scene_path), "stage_readback.json")
             if self.dashboard_scene_path else None
@@ -399,7 +399,7 @@ class DropLogicMCPRuntime:
 
     @staticmethod
     def _dashboard_scene_interval() -> float:
-        raw = os.environ.get("DROPLOGIC_DASHBOARD_SCENE_INTERVAL_SECONDS", "0.05")
+        raw = os.environ.get("DROPLOGIC_HARNESS_SCENE_INTERVAL_SECONDS") or os.environ.get("DROPLOGIC_DASHBOARD_SCENE_INTERVAL_SECONDS", "0.05")
         try:
             value = float(raw)
         except (TypeError, ValueError):
@@ -408,7 +408,7 @@ class DropLogicMCPRuntime:
 
     @staticmethod
     def _dashboard_state_interval() -> float:
-        raw = os.environ.get("DROPLOGIC_DASHBOARD_STATE_INTERVAL_SECONDS", "1.0")
+        raw = os.environ.get("DROPLOGIC_HARNESS_STATE_INTERVAL_SECONDS") or os.environ.get("DROPLOGIC_DASHBOARD_STATE_INTERVAL_SECONDS", "1.0")
         try:
             value = float(raw)
         except (TypeError, ValueError):
@@ -1260,7 +1260,7 @@ class DropLogicMCPRuntime:
         self._dashboard_scene_writer_stop_event.clear()
         self._dashboard_scene_writer_thread = threading.Thread(
             target=self._dashboard_scene_writer_loop,
-            name=f"DropLogicDashboardSceneWriter-{self.session_id}",
+            name=f"DropLogicHarnessSceneWriter-{self.session_id}",
             daemon=True,
         )
         self._dashboard_scene_writer_thread.start()
@@ -3331,7 +3331,7 @@ class DropLogicMCPRuntime:
             # A source switch without an explicit overlay value must preserve
             # the operator's current preference.  Treating None as
             # "microscope means enabled" silently re-enabled the electrode
-            # overlay after the dashboard had disabled it.
+            # overlay after the harness had disabled it.
             current_overlay = getattr(streamer, "electrode_overlay", None)
             electrode_overlay = (
                 bool(current_overlay)
@@ -3545,7 +3545,7 @@ class DropLogicMCPRuntime:
 
         # Preserve the operator's current overlay preference across channel or
         # exposure changes. Reconfiguring the microscope must not silently
-        # re-enable a visual layer that the dashboard disabled.
+        # re-enable a visual layer that the harness disabled.
         streamer_overlay = True
         if streamer is not None and hasattr(streamer, "electrode_overlay"):
             streamer_overlay = bool(streamer.electrode_overlay)
@@ -7350,7 +7350,7 @@ class DropLogicMCPRuntime:
         target_position = self._normalize_stage_axis_update(position)
         xy_stage = getattr(system, "xy_stage", None)
 
-        # Dashboard clicks explicitly request a fire-and-readback move.  Do
+        # Harness clicks explicitly request a fire-and-readback move.  Do
         # not touch the controller before enqueueing that command: position
         # and motion-complete reads acquire the same vendor lock as movement
         # and can otherwise add seconds of latency while another operation is
@@ -9032,7 +9032,7 @@ class DropLogicMCPRuntime:
         } for droplet in droplets), key=lambda item: item["id"])
 
     def _execution_scene_coordinate_mapping(self, system: Any) -> Optional[Dict[str, Any]]:
-        """Return the electrode-to-stage affine calibration used by the dashboard."""
+        """Return the electrode-to-stage affine calibration used by the harness."""
         try:
             state = getattr(system, "state", None)
         except Exception:

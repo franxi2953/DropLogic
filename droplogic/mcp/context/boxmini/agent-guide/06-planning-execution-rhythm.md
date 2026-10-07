@@ -2,10 +2,10 @@
 
 This shard owns the plan -> execute -> wait -> verify loop. Use `agent-guide/14-routing-collisions-recovery.md` for routing/collisions, shard 08 for extraction, `agent-guide/13-split-mix-merge-geometry.md` for split/mix/merge, and shard 09 for execution views.
 
-## Dashboard And Waits
+## Harness And Waits
 
-- When Dashboard orchestration tools are present, use `dashboard_wait_for_event` with the start result's exact `dashboard_operation.event_types` and `filter`. Arm it, end the turn, and inspect the terminal outcome on wakeup.
-- Without Dashboard, use the MCP status tool and its returned wait interval. Do not infer completion from an earlier wait job or poll immediately in a loop.
+- When Harness orchestration tools are present, use `dashboard_wait_for_event` with the start result's exact `dashboard_operation.event_types` and `filter`. Arm it, end the turn, and inspect the terminal outcome on wakeup.
+- Without Harness, use the MCP status tool and its returned wait interval. Do not infer completion from an earlier wait job or poll immediately in a loop.
 - For an inline result, use its returned `wait_status`. For a background wait, call `execution_wait_status(wait_seconds=<recommended_wait_seconds>)` and repeat only when it returns `running=true`.
 
 ## Physical Segment Rhythm

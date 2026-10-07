@@ -263,7 +263,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
 
     @mcp.tool()
     def configure_run_output(captures: str, logs: str) -> Dict[str, Any]:
-        """Dashboard internal: route generated files to the current experiment."""
+        """Harness internal: route generated files to the current experiment."""
         return _runtime_call(runtime.configure_run_output, captures, logs)
 
     @mcp.tool()
@@ -455,7 +455,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         max_path_points: int = 256,
         max_droplet_cells: int = 1024,
     ) -> Dict[str, Any]:
-        """Dashboard internal: return the freshest full dashboard scene; hidden from agents."""
+        """Harness internal: return the freshest full dashboard scene; hidden from agents."""
         return _runtime_call(
             runtime.dashboard_scene,
             max_path_points=max_path_points,
