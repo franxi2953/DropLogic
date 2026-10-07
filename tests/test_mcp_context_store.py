@@ -108,7 +108,8 @@ class GuideContextSelectionTests(unittest.TestCase):
         imaging = store.read_text("agent-guide/10-imaging-light-vision.md")["content"]
         diagnostics = store.read_text("agent-guide/09-execution-view-modes-diagnostics.md")["content"]
 
-        for guide in (pinned, imaging, diagnostics):
+        self.assertIn("10-imaging-light-vision.md", pinned)
+        for guide in (imaging, diagnostics):
             self.assertIn("exceeds `3", guide)
             self.assertIn("explicitly requested human approval", guide)
         self.assertIn("do not use `verify_droplets`", imaging)
@@ -138,10 +139,10 @@ class GuideContextSelectionTests(unittest.TestCase):
             "agent-guide/06-planning-execution-rhythm.md"
         )["content"]
 
-        self.assertIn("virtual twin of the real cartridge", pinned)
-        self.assertIn("never create a droplet from nothing", pinned)
-        self.assertIn("explicitly documented state recovery", pinned)
-        self.assertIn("warn that a logical registration can be out of sync", pinned)
+        self.assertIn("Treat liquid-bearing droplets as physical material", pinned)
+        self.assertIn("Do not use them to invent products", injection)
+        self.assertIn("narrowly controlled state-recovery operation", injection)
+        self.assertIn("warn that the virtual twin may diverge", injection)
         self.assertIn("do not create liquid", injection)
         self.assertIn("saved checkpoint", injection)
         self.assertIn("virtual twin may diverge", injection)
@@ -157,8 +158,8 @@ class GuideContextSelectionTests(unittest.TestCase):
         rhythm = store.read_text("agent-guide/06-planning-execution-rhythm.md")["content"]
         extraction = store.read_text("agent-guide/08-reservoir-extraction.md")["content"]
 
-        self.assertIn("Pool compatible low-risk operations", pinned)
-        self.assertIn("plan -> execute -> visually validate", pinned)
+        self.assertIn("Pool compatible low-risk operations", rhythm)
+        self.assertIn("plan -> execute -> wait -> verify", rhythm)
         self.assertIn("simple square path may be planned as one bounded segment", rhythm)
         self.assertIn("preserve the liquid and logical identity", rhythm)
         self.assertIn("Do not call `plan_summary()` again", rhythm)
@@ -226,8 +227,9 @@ class GuideContextSelectionTests(unittest.TestCase):
         pinned = store.read_text("agent-guide.md")["content"]
         extraction = store.read_text("agent-guide/08-reservoir-extraction.md")["content"]
 
-        self.assertIn("avoid equivalent state reads", pinned)
-        self.assertIn("targeted checks needed", pinned)
+        startup = store.read_text("agent-guide/03-startup-state-large-values.md")["content"]
+        self.assertIn("Do not refresh status after every tool call", startup)
+        self.assertIn("Use targeted status reads", startup)
         self.assertIn("preferred for one or a few products", extraction)
         self.assertIn("preferred fast extraction for larger batches", extraction)
         self.assertIn("geometric centre of the extraction edge", extraction)
@@ -242,7 +244,7 @@ class GuideContextSelectionTests(unittest.TestCase):
         split_geometry = store.read_text(
             "agent-guide/13-split-mix-merge-geometry.md"
         )["content"]
-        self.assertIn("at least about `5` electrodes of inward margin", pinned)
+        self.assertIn("keep droplets and their routes away from cartridge borders", routing)
         self.assertIn("retain at least about `5` electrodes", routing)
         self.assertIn("appropriate for deliberate symmetric division", split_geometry)
         self.assertIn("Do not use it while the source is near", split_geometry)

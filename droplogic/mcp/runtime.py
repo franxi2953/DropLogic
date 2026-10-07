@@ -5529,8 +5529,9 @@ class DropLogicMCPRuntime:
             "remove_duplicate_frames": bool(remove_duplicate_frames),
             **kwargs,
         }
-        # Keep extracted products compact and routable. Reject long one-dimensional
-        # strips before the planner mutates the logical plan.
+        # Keep extracted products compact and routable.  A long one-dimensional
+        # strip is unstable during separation and hard to route safely; reject it
+        # before the planner mutates the logical plan.
         if split_size is not None:
             normalized_size = self._size_or_shape(split_size, "split_size")
             if isinstance(normalized_size, tuple):

@@ -10,13 +10,16 @@ This is the pinned BoxMini operating contract. It is sent on every agent turn ou
 - Every droplet needs a short indicative name and a representative one-sentence description. Derived droplets get their own metadata. Use compact summaries for IDs and state, and request detailed records only for the droplets needed for the next decision.
 - Treat liquid-bearing droplets as physical material. Preserve them and move blockers to safe parking positions; do not delete and recreate them merely to make space or repair geometry.
 - `verified=true` means the latest supported visual check found the droplet, `false` means it did not, and `null` means unknown. AdvancedDrop mutations clear verification; only a later supported verification restores it.
-- A logical plan is not physical completion. Work one segment at a time: plan, inspect, execute to a breakpoint, wait or arm a Dashboard event, verify when required, then plan the next segment.
+- A logical plan is not physical completion. Work one physical segment at a time: plan, inspect, execute to a breakpoint, wait or arm a Dashboard event, verify when required, then plan the next segment.
 - `plan_move` rejects long routes (about 10 or more Manhattan electrode steps) for any droplet whose footprint is one electrode wide in either dimension (`1x1`, `1xN`, or `Nx1`). Use short cardinal checkpointed segments and verify the affected droplet; only an operator-approved `force_long_move=true` may override the gate, and the result still carries a warning.
 - Never execute a primitive whose result reports `ok=false`, `planning_success=false`, `primitive_validation.ok=false`, or `result=null`. Load the relevant recovery shard and change the failed precondition before retrying.
 - A successful `load_system(..., reset_matrix=true)` or `restart_system(..., reset_matrix=true)` is complete clean initialization. Do not follow it with another reset, `emergency_stop`, or logical cleanup unless a later result proves a separate fault.
 - In Dashboard runs, prefer an event wakeup for background execution, planning, imaging, or temperature work. Arm it, end the turn, and continue the same goal from fresh state on wakeup.
 - When the user requests whole-cartridge display during a protocol, preserve `whole_chip_camera` for every execution segment and keep verification disabled until the protocol ends or the user requests microscope inspection.
 - An active goal is not complete because a response summarized progress, emitted `NEXT_GUIDES`, or said it would continue. Continue until the goal-completion tool succeeds, an event wait is armed, or a real blocker requires user input. Complete only with current execution/status/vision/user evidence.
+
+- Use the signed Dashboard webhook only for protocol start, major steps, errors or blockers, required handoffs, and final completion. Pass snapshot paths so Dashboard encodes images outside model context; never send low-level actions or image base64 through the model.
+- In autonomous or no-disturb runs, recover routine failures with safe retries, shorter cardinal segments, re-verification, replanning, or replacement extraction. Preserve explicit handoffs such as manual injection with `protocol_step=true`; ask otherwise only for immediate safety hazards or irreversible hardware risk.
 
 ## Guide Expansion Protocol
 
@@ -25,12 +28,12 @@ This is the pinned BoxMini operating contract. It is sent on every agent turn ou
 - Select at most five shards, ranked by relevance. Required mappings are:
   - Planning or execution: `06-planning-execution-rhythm.md`.
   - Droplets, reservoirs, or injection: `07-droplets-reservoirs-injection.md`; extraction: `08-reservoir-extraction.md`.
-  - Split, mix, or merge: `13-split-mix-merge-geometry.md`, plus `06-planning-execution-rhythm.md` when executing.
-  - Routing, crossings, SIPP, target validation, blockers, or parking: `14-routing-collisions-recovery.md`, plus `06-planning-execution-rhythm.md` when executing.
+  - Split, mix, or merge: `agent-guide/13-split-mix-merge-geometry.md`, plus `06-planning-execution-rhythm.md` when executing.
+  - Routing, crossings, SIPP, target validation, blockers, or parking: `agent-guide/14-routing-collisions-recovery.md`, plus `06-planning-execution-rhythm.md` when executing.
   - Whole-chip/fixed-view execution or view diagnosis: `09-execution-view-modes-diagnostics.md`.
   - Imaging, lighting, vision, or image capture: `10-imaging-light-vision.md`.
   - Temperature or melting: `11-temperature.md`; add `10-imaging-light-vision.md` when capturing images.
-  - Recovery after a failed plan or geometry primitive: `13-split-mix-merge-geometry.md` and/or `14-routing-collisions-recovery.md`, plus `12-faults-safety-stops.md` for an actual safety/fault condition.
+  - Recovery after a failed plan or geometry primitive: `agent-guide/13-split-mix-merge-geometry.md` and/or `agent-guide/14-routing-collisions-recovery.md`, plus `12-faults-safety-stops.md` for an actual safety/fault condition.
 - A failed result, target warning, execution-view issue, imaging issue, or safety/fault condition requires replacing the detailed context before reasoning again. Do not retry the failed action first.
 - Use `read_context_file(path)` only for a narrow detail not covered by the selected expansion. The complete shard catalog and descriptions are in `agent-guide/index.md`.
 
@@ -52,5 +55,5 @@ The Dashboard sends this file as the reusable stable contract. Selected shards a
 - `10-imaging-light-vision.md`: imaging, lighting, vision, and saved-image discipline.
 - `11-temperature.md`: temperature holds, routines, and thermal waits.
 - `12-faults-safety-stops.md`: faults, safety stops, and recovery boundaries.
-- `13-split-mix-merge-geometry.md`: split, mix, merge geometry and failures.
-- `14-routing-collisions-recovery.md`: target validation, collisions, routing, and recovery.
+- `agent-guide/13-split-mix-merge-geometry.md`: split, mix, merge geometry and failures.
+- `agent-guide/14-routing-collisions-recovery.md`: target validation, collisions, routing, and recovery.

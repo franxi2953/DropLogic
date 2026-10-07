@@ -1492,8 +1492,122 @@ def _validate_linear_cfg(cfg: LinearConfig, logger) -> None:
         )
     if not (isinstance(cfg.direction, (tuple, list)) and len(cfg.direction) == 2 and all(isinstance(x, int) for x in cfg.direction)):
         raise ValueError("direction must be a tuple/list of two integers (row_direction, column_direction).")
+    if tuple(cfg.direction) not in {(1, 0), (-1, 0), (0, 1), (0, -1)}:
+        raise ValueError(
+            "direction must be one cardinal unit step: (1, 0), (-1, 0), "
+            "(0, 1), or (0, -1). Linear extraction cannot use diagonal or "
+            "multi-electrode jumps."
+        )
 
     logger.debug("LinearConfig validated successfully.")
+
+
+def _linear_collision_message(
+    subject: Droplet,
+    subject_corner: Tuple[int, int],
+    blocker: Droplet,
+    blocker_corner: Tuple[int, int],
+    prefix: str,
+) -> str:
+    """Build a user-facing error for a linear-extraction collision."""
+    subject_positions = get_droplet_positions(subject, subject_corner)
+    blocker_positions = get_droplet_positions(blocker, blocker_corner)
+    direct_overlap = sorted(subject_positions & blocker_positions)
+    if direct_overlap:
+        detail = f"direct overlap at {direct_overlap[:5]}"
+    else:
+        detail = "the droplets' vital spaces would overlap"
+    return (
+        f"Linear extraction cannot be planned: {prefix} would collide with "
+        f"droplet {blocker.id} ({detail}). Move the blocking droplet or choose "
+        "a different reservoir direction/origin."
+    )
+
+
+def _validate_linear_sweep_preflight(
+    droplets: List[Droplet],
+    reservoir_droplet: Droplet,
+    created_droplets: List[Droplet],
+    matrix_shape: Tuple[int, int],
+    direction: Tuple[int, int],
+    sweep_steps: int,
+    active_droplet_ids: Set[int],
+) -> None:
+    """Validate the complete linear sweep before mutating droplet state.
+
+    Linear extraction keeps the reservoir moving while the other active droplets
+    remain where they are.  The frame builder historically clipped reservoir
+    positions outside the matrix and silently overlaid blockers.  This preflight
+    rejects both cases before any new droplets or plan frames are committed.
+    """
+    matrix_rows, matrix_cols = matrix_shape[:2]
+    dir_row, dir_col = direction
+    reservoir_origin = reservoir_droplet.origin_corner
+    blockers = [
+        droplet
+        for droplet in droplets
+        if droplet.id != reservoir_droplet.id and droplet.id in active_droplet_ids
+    ]
+
+    def ensure_in_bounds(kind: str, droplet: Droplet, corner: Tuple[int, int], step: int) -> None:
+        positions = get_droplet_positions(droplet, corner)
+        out_of_bounds = sorted(
+            (row, col)
+            for row, col in positions
+            if not (0 <= row < matrix_rows and 0 <= col < matrix_cols)
+        )
+        if out_of_bounds:
+            raise ValueError(
+                "Linear extraction cannot be planned: "
+                f"{kind} would leave the matrix bounds at sweep step {step}. "
+                f"Droplet {droplet.id} at {corner} has out-of-bounds cells "
+                f"{out_of_bounds[:5]}. Reduce the batch/spacing or choose a "
+                "different linear direction/origin."
+            )
+
+    # Check every reservoir position, including the post-separation travel.
+    for step in range(max(0, int(sweep_steps)) + 1):
+        reservoir_corner = (
+            reservoir_origin[0] + dir_row * step,
+            reservoir_origin[1] + dir_col * step,
+        )
+        ensure_in_bounds("The reservoir sweep", reservoir_droplet, reservoir_corner, step)
+        for blocker in blockers:
+            if check_vital_space_conflict(
+                reservoir_droplet,
+                reservoir_corner,
+                blocker,
+                blocker.origin_corner,
+            ):
+                raise ValueError(
+                    _linear_collision_message(
+                        reservoir_droplet,
+                        reservoir_corner,
+                        blocker,
+                        blocker.origin_corner,
+                        f"the reservoir sweep at step {step}",
+                    )
+                )
+
+    # Extracted products remain at their planned origins during this primitive.
+    for created in created_droplets:
+        ensure_in_bounds("An extracted droplet", created, created.origin_corner, 0)
+        for blocker in blockers:
+            if check_vital_space_conflict(
+                created,
+                created.origin_corner,
+                blocker,
+                blocker.origin_corner,
+            ):
+                raise ValueError(
+                    _linear_collision_message(
+                        created,
+                        created.origin_corner,
+                        blocker,
+                        blocker.origin_corner,
+                        f"extracted droplet {created.id}",
+                    )
+                )
 
 
 def _split_linear(
@@ -1656,9 +1770,7 @@ def _split_linear(
                     f"droplet {new_droplet.id} at {new_droplet.origin_corner}. "
                     "Increase linear_space_per_row/linear_space_per_col or reduce linear_vital_space."
                 )
-        droplets.append(new_droplet)
         created_linear_droplets.append(new_droplet)
-        new_plan.droplet_trajectories[new_droplet.id] = [new_droplet.origin_corner]
         created_droplets += 1
         droplet_id_counter += 1
 
@@ -1698,7 +1810,7 @@ def _split_linear(
     # Now generate frames for the extraction of each droplet sequentially.
     # To do so, the reservoir is the one that needs to move to in the direction of the droplet's trajectory frame by frame. It will end the movement when the last droplets has gone out of the reservoir by a distance of at least equal to space_per_col or space_per_row depending on the movement direction
     
-    created_droplets_list = droplets[-created_droplets:]  # the created droplets
+    created_droplets_list = created_linear_droplets
     
     # Determine which created droplets are initially active (fully contained in reservoir)
     activated = set()
@@ -1762,8 +1874,50 @@ def _split_linear(
                 0,
             )
     max_steps = max(100, required_sweep_steps + max(0, cfg.post_separation_steps) + 5)
+
+    # Do not mutate the caller's droplet list or generate clipped frames until
+    # the complete sweep has been checked against the matrix and active blockers.
+    active_ids_for_preflight = (
+        existing_active_ids
+        if existing_plan and existing_plan.active_droplets_per_frame
+        else {
+            d.id
+            for d in droplets
+            if d.id != reservoir_droplet.id and getattr(d, "active", True)
+        }
+    )
+    _validate_linear_sweep_preflight(
+        droplets,
+        reservoir_droplet,
+        created_droplets_list,
+        matrix_shape,
+        cfg.direction,
+        required_sweep_steps + max(0, cfg.post_separation_steps),
+        active_ids_for_preflight,
+    )
+
+    # Commit the newly created droplets only after preflight succeeds.
+    for created in created_droplets_list:
+        droplets.append(created)
+        new_plan.droplet_trajectories[created.id] = [created.origin_corner]
+
     for step in range(max_steps):
         res_positions = get_droplet_positions(reservoir_droplet, current_res_pos)
+
+        # Keep this defensive check in the frame loop as well.  The preflight
+        # above should catch it first, but this prevents future changes to the
+        # sweep logic from silently clipping an out-of-matrix reservoir.
+        out_of_bounds_reservoir = sorted(
+            (x, y)
+            for x, y in res_positions
+            if not (0 <= x < matrix_shape[0] and 0 <= y < matrix_shape[1])
+        )
+        if out_of_bounds_reservoir:
+            raise ValueError(
+                "Linear extraction cannot be executed: the reservoir sweep "
+                f"left the matrix bounds at step {step}; out-of-bounds cells "
+                f"include {out_of_bounds_reservoir[:5]}."
+            )
 
         # Update activated droplets: check if any new ones are now fully contained
         for d in created_droplets_list:

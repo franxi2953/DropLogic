@@ -1,6 +1,6 @@
 ## Planning And Execution Rhythm
 
-This shard owns the plan -> execute -> wait -> verify loop. Use shard 14 for routing/collisions, shard 08 for extraction, shard 13 for split/mix/merge, and shard 09 for execution views.
+This shard owns the plan -> execute -> wait -> verify loop. Use `agent-guide/14-routing-collisions-recovery.md` for routing/collisions, shard 08 for extraction, `agent-guide/13-split-mix-merge-geometry.md` for split/mix/merge, and shard 09 for execution views.
 
 ## Dashboard And Waits
 
@@ -11,9 +11,11 @@ This shard owns the plan -> execute -> wait -> verify loop. Use shard 14 for rou
 ## Physical Segment Rhythm
 
 1. Planning changes logical state only. Pool compatible low-risk operations until the next required observation or decision; never plan dependent work past that checkpoint.
-2. Inspect the planning result: `ok`, `planning_success`, validation fields, frame count, targets, and endpoints. The result normally contains the plan summary; call `plan_summary()` only when evidence is missing, ambiguous, or explicitly requested.
+2. Inspect the planning result: `ok`, `planning_success`, validation fields, frame count, targets, and endpoints. The result normally contains the plan summary; Do not call `plan_summary()` again unless evidence is missing, ambiguous, or explicitly requested.
 3. Execute one bounded segment with `execute_segment_to_breakpoint`. Use the active execution view; view-specific behavior is defined in shard 09.
 4. Verify only at a required checkpoint: injection/extraction, a fault or recovery whose outcome affects the next action, or an explicit user request. Then plan the next dependent segment.
+
+- A simple square path may be planned as one bounded segment when no intermediate physical observation can change the remaining work.
 
 ## Long Transport Checkpoints
 
@@ -71,7 +73,7 @@ This shard owns the plan -> execute -> wait -> verify loop. Use shard 14 for rou
 - Leave `remove_duplicate_frames=false` during normal hardware operation. Use it only for explicit duplicate-frame debugging after inspecting the resulting plan.
 - Keep the normal frame delay at its configured default; omit `frame_delay` unless the user explicitly requests another speed.
 - If visual validation fails, preserve the liquid and logical identity, mark it unvalidated, and make a bounded corrective attempt. Never silently count it as validated.
-- If a long call times out and later tools report `No system loaded`, assume the MCP process may have restarted. Reload only after physical safety is established, compare the saved checkpoint with current evidence, and reconstruct only entries supported by that evidence.
+- If a long call times out and later tools report `No system loaded`, assume the MCP process may have restarted. Reload only after physical safety is established, compare the saved checkpoint with current evidence, and reconstruct only for entries supported by that comparison; warn before using an uncertain reconstruction.
 
 ## Planning Primitives
 

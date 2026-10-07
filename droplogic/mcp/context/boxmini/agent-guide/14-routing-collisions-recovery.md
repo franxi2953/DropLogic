@@ -24,7 +24,7 @@ Collisions and staged routing:
   still needs checkpoints. This rule is per droplet, not a blanket rejection
   of unrelated droplets in the same batch.
 - SIPP reserves every active droplet's current/initial footprint. It cannot assume one droplet may enter another active start footprint merely because that blocker will leave later in the same call.
-- For swaps, crossings, reordering, or a target/vital space overlapping another current footprint, first move blockers to explicit parking positions, execute and inspect that segment, then route to final targets in later batches.
+- For swaps, crossings, reordering, or a target/vital space overlapping another current footprint, first move blockers to an intermediate parking position, execute and inspect that segment, then route to final targets in later batches.
 - For visual crossing tests, create staging lanes or parking space before crossing near the center. A correct crossing may require multiple executed segments.
 - Preserve liquid-bearing blockers. Move them; do not delete them merely to create routing or mixing space. Logical deletion does not remove the physical liquid.
 
