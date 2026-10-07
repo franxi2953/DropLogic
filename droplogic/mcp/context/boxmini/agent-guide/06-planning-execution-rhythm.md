@@ -1,55 +1,81 @@
 ## Planning And Execution Rhythm
-When Dashboard orchestration tools are present, prefer `dashboard_wait_for_event` using a start result's `dashboard_operation.event_types` and `filter`. This covers execution, breakpoints/waits, background planning, imaging, and temperature work. End the turn after arming; inspect the terminal outcome on wakeup. Without Dashboard, use MCP status tools and the recommended wait/timeline intervals below. Never infer current completion from an earlier wait job: check its operation/execution identity and current status.
 
-Planning only changes logical state. Hardware moves only through `execute_segment_to_breakpoint`, `start_plan`, `resume_plan`, or explicit hardware calls.
+This shard owns the plan -> execute -> wait -> verify loop. Use shard 14 for routing/collisions, shard 08 for extraction, shard 13 for split/mix/merge, and shard 09 for execution views.
 
-Routing: keep routes inward and minimize travelled distance. Move each reagent contribution as one compact droplet, not several small aliquots; see guide 14 for geometry and recovery.
+## Dashboard And Waits
 
-Default real-hardware rhythm:
-1. Pool compatible low-risk operations into one bounded physical segment when their intermediate outcomes do not affect later actions. Stop the plan at the next required observation or decision.
-2. Inspect the planning tool result: `ok`, `planning_success`, `move_validation`/`primitive_validation`, frame count, targets, and trajectory endpoints. These results already contain the authoritative plan summary. Do not call `plan_summary()` again unless the result omitted required plan evidence, is ambiguous, or the user explicitly requested plan inspection/debugging.
-3. Execute to the segment target in the active protocol view. Use normal droplet-follow execution unless the user requested a persistent view such as whole-cartridge display; in that case preserve that view for every segment.
-4. If the result is `wait_mode="inline"`, use its `wait_status` directly. If it starts a background wait, call `execution_wait_status(wait_seconds=<recommended_wait_seconds>)` once and let that timer return.
-5. Visually verify only at a required checkpoint: reservoir extraction, injection confirmation, fault/recovery work whose outcome affects the next action, or an explicit user request. Then plan the next dependent segment.
+- When Dashboard orchestration tools are present, use `dashboard_wait_for_event` with the start result's exact `dashboard_operation.event_types` and `filter`. Arm it, end the turn, and inspect the terminal outcome on wakeup.
+- Without Dashboard, use the MCP status tool and its returned wait interval. Do not infer completion from an earlier wait job or poll immediately in a loop.
+- For an inline result, use its returned `wait_status`. For a background wait, call `execution_wait_status(wait_seconds=<recommended_wait_seconds>)` and repeat only when it returns `running=true`.
 
-Rules:
-- For an explicitly requested clean BoxMini initialization, use one call: `load_system(system="boxmini", reset_matrix=true)` when no system is loaded, or `restart_system(system="boxmini", reset_matrix=true)` when it is already loaded. A successful result means the electrodes are deactivated and the new runtime has no previous logical plan; do not then call `emergency_stop` or `clear_droplet_state`. Use `clear_droplet_state(reset_executor=true)` only when deliberately preserving the current loaded runtime while discarding a known logical plan, after physical safety has been established independently.
-- Reserve `emergency_stop` for an explicit human emergency request or an MCP fault result that recommends it. Routine initialization, clearing, and normal completion are not emergencies.
-- For simple deterministic movement, electrode-only primitive tests, and matrix display tests, append several compatible operations before execution when no intermediate visual result can change the remaining plan. Keep the pool bounded and collision-checked.
-- Planned-only actions are invisible to the physical system. Pooling is appropriate only until the next meaningful physical feedback checkpoint; never plan dependent work past a required validation.
-- A simple square path may be planned as one bounded segment and executed once when the user did not request intermediate inspection. Split it into plan -> execute -> validate checkpoints only if physical feedback is required at the corners.
-- Treat requested final droplet count as the experimental goal, not permission for one large SIPP move. Extract and route in small physical batches.
-- For `plan_move` on real hardware, retarget and plan at most `5-10` active droplets per call. Prefer `5` when droplets have multi-electrode footprints, large `vital_space`, routes cross/reorder, the layout is dense, or targets are near another droplet's vital space. Execute and inspect each movement batch before assigning targets for the next batch. This limit still applies to benchmarks, display tests, and well-spaced-looking layouts. Do not override a batching warning from `update_droplet_targets`; split into executed batches instead.
-- Plan only to the next required visual/temperature check, injection confirmation, extraction validation, user decision, or risky transition. Lack of such a checkpoint is permission to pool simple compatible work, not to add unnecessary validation rounds.
-- When visual validation is required and fails, retry a simple safe operation or its image check up to a small bounded limit. If it still fails, do not erase evidence or loop indefinitely: preserve the liquid and logical identity, mark it unvalidated, isolate/reroute it or create a replacement when allowed, record the warning and compensation, and continue the protocol if the remaining work is safe. Never claim the affected result as validated.
-- Leave `remove_duplicate_frames=false` during normal real-hardware operation. Use it only for explicit duplicate-frame debugging after inspecting the resulting plan.
-- Prefer `execute_segment_to_breakpoint` for normal segment execution. It clears old breakpoints by default, adds the target breakpoint, chooses `start_plan` for a new run or `resume_plan` for a partial run, and uses `wait_mode="auto"` so short segments finish inline and long segments run as a background wait.
-- Normal segment execution means `follow_droplets` with the executor's microscope brightfield behavior when no other view was requested. Do not proactively choose `whole_chip_camera` for ordinary droplet work, but when the user explicitly asks to show the whole cartridge throughout the protocol, keep `whole_chip_camera` for all segments and keep `verify_positions=false`.
-- Default execution frame delay is `1.0` second, and that is the correct normal operating pace. Omit `frame_delay` unless the user explicitly asks for another speed; never invent a faster or slower non-default delay.
-- For background execution waits, do not make repeated immediate `execution_wait_status()` calls. Use the returned `recommended_wait_seconds`, `next_check_after_seconds`, or `recommended_status_call`; if the timer returns `running=true`, repeat one timer wait using the new recommendation.
-- Use manual `add_breakpoint` plus `start_plan`/`resume_plan` plus `start_execute_until_breakpoint` only when you need non-default breakpoint handling.
-- Use `resume_timeline(reason=...)` before starting a new active work block if `timeline_status()` says the logical timeline is paused and `system_loaded` is not `false`. If `system_loaded=false`, load the DropLogic system first; the timeline is intentionally off while no system exists. Use `pause_timeline(reason=...)` when the user goal is complete, when you are about to stop working, or when waiting for a human decision. This records a stopped interval in the dashboard timeline without adding plan frames or pausing hardware execution; use `pause_plan()` for real hardware execution pauses.
-- `start_plan` starts from frame `0`. Never use it directly to continue a paused or partially executed run.
-- `resume_plan` is for unusual recovery/debug cases. If `start_plan` says it would restart from frame `0`, treat that as a safety stop.
-- `current_frame` is the next frame to execute; `executor_status.last_frame.index` is the last physical frame sent. After a breakpoint, resume should continue from the next unexecuted frame.
-- `start_plan`, `resume_plan`, and `execute_segment_to_breakpoint` refuse `planning_success=false` by default. Fix the plan first; use `allow_failed_plan=true` only for explicit supervised debugging.
-- Long blocking waits can exceed client timeouts while hardware keeps its last state. Use the bounded background timer form `execution_wait_status(wait_seconds=...)` instead of immediate polling.
-- If `executor_status` reports `is_executing=false` and `current_frame >= total_frames`, execution is already stopped/complete. Do not call `stop_plan` as a final confirmation; use status as completion evidence.
-- `cancel_execution_wait()` cancels only the MCP wait job. Use `pause_plan()` or `stop_plan()` to affect hardware execution.
-- `cancel_planning_job()` requests cooperative cancellation; CPU-bound SIPP may finish its current planning call first.
-- If a long call times out and later tools say `No system loaded`, assume MCP may have restarted. Reload only after physical state is safe, compare the saved checkpoint with current physical/visual state, then reconstruct the virtual twin only for entries supported by that comparison. Do not repopulate it with convenient new droplets merely to restore the old plan; every reconstructed product needs fresh visual/user evidence or a recorded source lineage, and the agent must warn before using an uncertain reconstruction for dependent hardware work.
+## Physical Segment Rhythm
 
-Planning primitive tools:
-- Use `plan_activation_frame(event_type="activation")` after creating a reservoir or droplets that only need footprint activation. It holds exactly the droplets already active in the latest plan frame. `event_data` is metadata only: `event_data.droplet_ids` cannot select or reactivate inactive droplets, and MCP rejects such an attempt without appending a frame. If a primitive unexpectedly removed active ids, correct/replan that primitive; after physical execution, inspect the real state and use an explicit operator-confirmed reconstruction instead of retrying activation frames.
-- Use `plan_move(...)` after setting droplet targets with `update_droplet_target(s)`.
-- Use `trim_plan_tail(keep_frames=N)` only to delete unexecuted planned tail frames. It rejects cuts that would remove already executed/applied frames; after trimming, inspect the timeline before planning new frames.
-- For large coordinated moves that are still within the `5-10` droplet hardware batch limit, use `plan_move(planning_timeout=1200, background=true)`, then call `planning_job_status()` and wait according to its returned `recommended_wait_seconds`/`next_check_after_seconds`; do not poll it every few seconds. Dashboard agent calls may force `background=true` with a bounded timeout for safety. If a request involves more droplets, split it into executed movement batches instead of increasing the timeout and planning all droplets together.
-- Do not put labels, checkpoints, notes, or other metadata in `plan_move(options=...)`. Only documented planner options belong there; unknown options are ignored by MCP and reported as `ignored_options`.
-- Use `plan_reservoir_extraction(...)` for extracting one or more droplets from a reservoir.
-- Use `plan_isometric_split(...)`, `plan_mix(...)`, and `plan_merge(...)` for those named operations.
-- These tools only append/update the logical plan. Always inspect the tool result before execution. Call `plan_summary()` separately only when the preceding result lacks required evidence, is ambiguous, or explicit debugging/inspection was requested.
-- For `plan_reservoir_extraction`, `plan_isometric_split`, `plan_mix`, and `plan_merge`, treat `ok=false`, `primitive_validation.ok=false`, `result=null`, or `planning_success=false` as a failed primitive. Do not execute it, do not continue as if it succeeded, and do not use it as completion evidence.
-- Load `agent-guide/13-split-mix-merge-geometry.md` before split, mix, or merge work. Load `agent-guide/14-routing-collisions-recovery.md` for target validation, crossings, blockers, or failed-plan/route recovery. Do not substitute repeated trial calls for the relevant detailed guide.
+1. Planning changes logical state only. Pool compatible low-risk operations until the next required observation or decision; never plan dependent work past that checkpoint.
+2. Inspect the planning result: `ok`, `planning_success`, validation fields, frame count, targets, and endpoints. The result normally contains the plan summary; call `plan_summary()` only when evidence is missing, ambiguous, or explicitly requested.
+3. Execute one bounded segment with `execute_segment_to_breakpoint`. Use the active execution view; view-specific behavior is defined in shard 09.
+4. Verify only at a required checkpoint: injection/extraction, a fault or recovery whose outcome affects the next action, or an explicit user request. Then plan the next dependent segment.
 
+## Long Transport Checkpoints
 
-Long transports: `plan_move` warns above 10 travelled electrode steps. Call `transport_checkpoint_schedule` for global stop frames and check every 10 steps (5 for fragile droplets). See guide 14 for vision limits and recovery; never rewind the whole plan to recover one droplet.
+- Never send a long transport of roughly `10` or more electrode steps as one
+  unobserved movement when losing the droplet would make recovery ambiguous.
+  Call `transport_checkpoint_schedule(checkpoint_distance=5-10)` first. It is
+  read-only and returns frame numbers, expected positions, and the droplet IDs
+  to verify.
+- Execute one returned checkpoint with
+  `execute_segment_to_breakpoint(frame_number=...)`. After the segment stops,
+  call `verify_droplets(frame_idx=..., droplet_ids=...)` before continuing to
+  the next checkpoint. The executor is already at the last applied frame;
+  never move a droplet back to its old origin just to verify it.
+- If a checkpoint reports `verified=false`, stop before the next segment. Keep
+  the last confirmed frame as the physical reference, inspect
+  `execution_scene`/a fresh capture to locate the liquid. Save the intended
+  destinations from the schedule, trim only the unexecuted plan tail at the
+  last applied frame, apply `correct_droplet_position` if the observed
+  position differs, restore the saved destinations with
+  `update_droplet_target(s)`, and replan the remaining route. Do not continue
+  from a planned position that was not visually confirmed. If the liquid
+  cannot be located, preserve the failed evidence and hand the recovery
+  decision to the operator.
+- A checkpoint is a recovery boundary, not proof that the final destination is
+  correct. Continue only after the listed droplets are present or an explicit
+  supervised recovery has established a new position.
+
+## Safety And Lifecycle
+
+- A clean user-requested initialization is one call: `load_system(system="boxmini", reset_matrix=true)` when no system is loaded, or `restart_system(system="boxmini", reset_matrix=true)` when it is loaded. Do not add `emergency_stop` or `clear_droplet_state` afterward.
+- Reserve `emergency_stop` for an explicit emergency or an MCP fault result that recommends it.
+- `start_plan` starts at frame `0`; never use it to continue a partial run. Use `resume_plan` only for an already inspected partial plan or explicit recovery. If a call would restart from frame 0, stop and inspect state.
+- `current_frame` is the next frame to execute; `executor_status.last_frame.index` is the last physical frame sent.
+- `start_plan`, `resume_plan`, and `execute_segment_to_breakpoint` reject failed plans by default. Never execute `ok=false`, `planning_success=false`, `primitive_validation.ok=false`, or `result=null`.
+- `pause_timeline` records a dashboard idle interval; `pause_plan` affects hardware execution. Resume the timeline before a new active work block when its status is paused and the system is loaded.
+- `cancel_execution_wait()` cancels only the wait job. Use `pause_plan()` or `stop_plan()` to affect hardware. `cancel_planning_job()` requests cooperative cancellation.
+
+## Batching And Recovery
+
+- `plan_move` rejects a route whose actual Manhattan travel is long (roughly
+  `10` or more electrode steps) when the affected droplet is one-electrode
+  wide in either dimension: `1x1`, `1xN`, or `Nx1`. The rejection applies to
+  that droplet only and leaves the plan rolled back. Treat the returned IDs,
+  distance, and dimensions as a required safety diagnosis.
+- The normal recovery is to route that droplet in short cardinal segments:
+  call `transport_checkpoint_schedule`, execute one checkpoint, verify the
+  listed droplet, and continue from the last confirmed frame. Do not bypass
+  this gate casually. `force_long_move=true` is an explicit operator-approved
+  override for `plan_move`, and its result carries a warning; use it only when
+  the operator accepts the risk and still perform visual checkpoints.
+
+- Keep physical movement batches at `5-10` active droplets, preferring `5` for dense, crossing, or large-footprint layouts. Follow target-validation warnings instead of overriding them.
+- For a large coordinated move within that batch limit, use `plan_move(planning_timeout=1200, background=true)`, then wait on `planning_job_status()` at its returned interval. Split larger requests into executed batches instead of increasing the timeout.
+- Do not put labels, checkpoints, notes, or other metadata in `plan_move(options=...)`; unknown options are ignored and reported.
+- Leave `remove_duplicate_frames=false` during normal hardware operation. Use it only for explicit duplicate-frame debugging after inspecting the resulting plan.
+- Keep the normal frame delay at its configured default; omit `frame_delay` unless the user explicitly requests another speed.
+- If visual validation fails, preserve the liquid and logical identity, mark it unvalidated, and make a bounded corrective attempt. Never silently count it as validated.
+- If a long call times out and later tools report `No system loaded`, assume the MCP process may have restarted. Reload only after physical safety is established, compare the saved checkpoint with current evidence, and reconstruct only entries supported by that evidence.
+
+## Planning Primitives
+
+- Use `plan_activation_frame(event_type="activation")` only for droplets already active in the latest plan frame; its `event_data.droplet_ids` is metadata and cannot reactivate inactive droplets.
+- Use `plan_move(...)` after `update_droplet_target(s)`. Use `trim_plan_tail(keep_frames=N)` only for unexecuted planned frames.
+- Use `plan_reservoir_extraction(...)`, `plan_isometric_split(...)`, `plan_mix(...)`, and `plan_merge(...)` for their named operations, then load their dedicated shard before reasoning about parameters.
+- These tools update the logical plan only. Inspect their result before execution and do not use a plan as physical completion evidence.

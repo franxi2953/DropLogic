@@ -384,16 +384,6 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         return _runtime_call(runtime.set_matrix_voltage, values)
 
     @mcp.tool()
-    def apply_voltage_preset(name: str) -> Dict[str, Any]:
-        """Apply a whole-board voltage preset with readback. Use StillVoltage only for long stationary incubations, VerifyVoltage only during droplet verification, and RunVoltage before motion."""
-        return _runtime_call(runtime.apply_voltage_preset, name)
-
-    @mcp.tool()
-    def reload_presets() -> Dict[str, Any]:
-        """Reload DropLogic presets from config.json without restarting hardware."""
-        return _runtime_call(runtime.reload_presets)
-
-    @mcp.tool()
     def set_matrix_cells(
         value: int,
         cells: Optional[List[List[int]]] = None,
@@ -907,7 +897,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         height: Optional[int] = None,
         shape: Optional[List[List[int]]] = None,
     ) -> Dict[str, Any]:
-        """Reshape a stationary droplet after pending frames complete. Keep its central electrodes on; the transition is checked for collisions and forbidden cells."""
+        """Contract one stationary droplet footprint after pending frames complete."""
         return _runtime_call(
             runtime.update_droplet_shape,
             droplet_id=droplet_id,
@@ -1021,14 +1011,10 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         planning_timeout: Optional[float] = None,
         background: bool = False,
         allow_long_sync: bool = False,
+        force_long_move: bool = False,
         options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Plan targets; warns on actual transport longer than 10 electrode steps.
-
-        Use transport_checkpoint_schedule before executing warned routes. Stops
-        are advisory, not automatically armed. Real hardware rejects oversized
-        active batches.
-        """
+        """Plan movement; reject long one-electrode-wide routes unless explicitly forced."""
         return _runtime_call(
             runtime.plan_move,
             mode=mode,
@@ -1036,19 +1022,20 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             planning_timeout=planning_timeout,
             background=background,
             allow_long_sync=allow_long_sync,
+            force_long_move=force_long_move,
             options=options,
         )
 
     @mcp.tool()
     def plan_reservoir_extraction(
         reservoir_droplet_id: int,
-        split_mode: str = "1to2",
+        split_mode: str = "linear",
         steps: Optional[List[int]] = None,
         split_size: Optional[Any] = None,
         split_anchor: str = "edge_center",
         split_offset: Optional[List[int]] = None,
         new_droplet_id: Optional[int] = None,
-        halo_size: int = 2,
+        halo_size: int = 0,
         separation_steps: int = 3,
         linear_drops_number: Optional[int] = None,
         linear_offset: Optional[int] = None,
@@ -1062,7 +1049,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         background: bool = False,
         options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Plan extraction; default 1to2 with halo 2. Supply steps far enough to clear the reservoir. Use linear only for a large equal-size batch."""
+        """Plan extraction from a reservoir; does not execute hardware."""
         return _runtime_call(
             runtime.plan_reservoir_extraction,
             reservoir_droplet_id=reservoir_droplet_id,
@@ -1219,7 +1206,6 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         droplet_ids: Optional[List[int]] = None,
         save_frames_path: Optional[str] = None,
         debug: bool = False,
-        verify_voltage: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Verify droplet positions for a plan frame.
 
@@ -1227,18 +1213,6 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         droplet; failed checks without saved frames should be treated as
         inconclusive during real BoxMini operation. Relative save_frames_path
         values are saved under the managed DropLogic capture directory. The
-        By default, the matrix applies VerifyVoltage only for non-square or
-        irregular footprints; square footprints such as 1x1, 2x2, and 3x3
-        keep the commanded voltage. Pass verify_voltage=true or false to
-        override this shape-aware choice. When enabled, the matrix applies the
-        current whole-board VerifyVoltage preset while
-        electrodes remain stationary, confirms readback within +/-3 V, then
-        restores and confirms the previous commanded profile (not the measured
-        readback, which can differ by 1-2 V) that was active before
-        verification. StillVoltage is reserved for long stationary incubations;
-        keep RunVoltage active before movement. Each profile gets
-        a 15-second readback window after each write, up to 60 seconds total; an unconfirmed profile raises
-        a voltage alarm. The
         returned ``droplets`` summary contains the persisted ``verified`` value
         for each checked droplet and its recorded parent(s).
         """
@@ -1248,7 +1222,6 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             droplet_ids=droplet_ids,
             save_frames_path=save_frames_path,
             debug=debug,
-            verify_voltage=verify_voltage,
         )
 
     @mcp.tool()
@@ -1545,28 +1518,6 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         return _runtime_call(runtime.clear_breakpoints)
 
     @mcp.tool()
-    def transport_checkpoint_schedule(
-        droplet_ids: Optional[List[int]] = None, checkpoint_distance: int = 10,
-        include_initial: bool = True, include_final: bool = True,
-        start_frame: Optional[int] = None,
-    ) -> Dict[str, Any]:
-        """Read-only verification stops for actual droplet transport distance.
-
-        Default: remaining execution, checking each 10 travelled electrodes (5 for
-        fragile one-electrode droplets/failing routes). Returns zero-based global
-        frame indexes and IDs/positions to verify. All droplets pause together.
-        Execute each stop with execute_segment_to_breakpoint, then verify before
-        continuing; visually inspect droplets outside detection limits. Do not
-        rewind the entire plan to recover one droplet. Already-applied initial
-        frames need verification only, not replay. Refresh after replanning.
-        """
-        return _runtime_call(
-            runtime.transport_checkpoint_schedule, droplet_ids=droplet_ids,
-            checkpoint_distance=checkpoint_distance, include_initial=include_initial,
-            include_final=include_final, start_frame=start_frame,
-        )
-
-    @mcp.tool()
     def executor_frame_history(limit: int = 1000) -> Dict[str, Any]:
         """Return compact per-frame PlanExecutor timing diagnostics."""
         return _runtime_call(runtime.executor_frame_history, limit=limit)
@@ -1609,6 +1560,27 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             wait_mode=wait_mode,
             inline_wait_max_seconds=inline_wait_max_seconds,
             inline_wait_margin_seconds=inline_wait_margin_seconds,
+        )
+
+    @mcp.tool()
+    def transport_checkpoint_schedule(
+        droplet_ids: Optional[List[int]] = None,
+        checkpoint_distance: int = 10,
+        include_initial: bool = True,
+        include_final: bool = True,
+    ) -> Dict[str, Any]:
+        """Return safe verification checkpoints for long droplet transports.
+
+        This is read-only. Execute each returned frame with
+        execute_segment_to_breakpoint, then verify the listed droplet IDs before
+        planning or executing the next segment.
+        """
+        return _runtime_call(
+            runtime.transport_checkpoint_schedule,
+            droplet_ids=droplet_ids,
+            checkpoint_distance=checkpoint_distance,
+            include_initial=include_initial,
+            include_final=include_final,
         )
 
     @mcp.tool()
