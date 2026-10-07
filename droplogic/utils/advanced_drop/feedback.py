@@ -13,9 +13,6 @@ from ..drop_vision import DropletDetector
 from .common import Droplet, DropletPlan, calculate_droplet_center
 from ..hardware_utils import electrode_to_stage
 import cv2
-from ...hardware.modules.electrode_matrix.voltage_profiles import (
-    enforce_voltage_profile, preset_voltage_values,
-)
 
 logger = setup_droplogic_logger('droplogic.advanced_drop.feedback')
 
@@ -123,40 +120,55 @@ class DropletPositionValidator:
             self.streamer = streamer
         self.logger.debug("Hardware interfaces manually set")
 
-    def validate_sipp_frame(self,
-                            frame_idx: int = 0,
-                            droplet_ids: Optional[List[int]] = None,
-                            move_stage: bool = True,
-                            save_frames_path: Optional[str] = None,
-                            verify_voltage: Optional[bool] = None) -> Tuple[Dict[int, bool], Dict[int, Optional[str]]]:
-        """
-        """
-        # Always use the bound DropSystem's advanced_drop plan and droplets
-        plan = self.advanced_drop.plan if self.advanced_drop else getattr(self.system_context.advanced_drop, 'plan', None)
-        self.droplets = getattr(self.system_context.advanced_drop, 'droplets', None)
+    def validate_sipp_frame(self, frame_idx=0, droplet_ids=None, move_stage=True,
+                            save_frames_path=None, verify_voltage=False, plan=None):
+        """Resolve executing-plan positions and run the shared three-frame check."""
         if plan is None:
-            raise ValueError("DropSystem provided but no advanced_drop.plan found on it")
-        if self.stage is None or self.camera is None or self.streamer is None:
-            raise ValueError("Hardware auto-detection failed. Check that DropSystem has xy_stage, camera/microscope, and streamer visualizer.")
-
-        # Determine which droplets to check. If we have an DropSystem use its droplets list.
+            plan = self.advanced_drop.plan
+        if plan is None or not 0 <= frame_idx < len(plan.frames):
+            raise ValueError("Verification frame is outside the executing plan.")
+        active_frames = getattr(plan, "active_droplets_per_frame", None) or []
+        active_ids = active_frames[frame_idx] if frame_idx < len(active_frames) else None
         if droplet_ids is None:
-            # Check all droplets that have trajectories up to this frame
-            droplet_ids = [did for did, traj in plan.droplet_trajectories.items() if len(traj) > frame_idx]
+            droplet_ids = active_ids if active_ids is not None else [
+                did for did, path in plan.droplet_trajectories.items()
+                if len(path) > frame_idx and path[frame_idx] is not None
+            ]
+        positions = {}
+        for did in droplet_ids:
+            path = plan.droplet_trajectories.get(did, [])
+            positions[did] = path[frame_idx] if len(path) > frame_idx and (active_ids is None or did in active_ids) else None
+        if verify_voltage is False:
+            return self.validate_positions(positions, frame_idx, move_stage, save_frames_path)
+        return self.validate_positions(positions, frame_idx, move_stage, save_frames_path,
+                                       verify_voltage=verify_voltage)
 
-        results = {}
-        frame_files = {}
+    def validate_positions(self, positions, frame_idx=None, move_stage=True,
+                           save_frames_path=None, droplets=None, verify_voltage=False):
+        """Three separated frames per droplet; presence in any frame is accepted.
+
+        False means all three detector checks missed. Imaging failures raise,
+        so unavailable evidence is never converted into absence.
+        """
+        if self.stage is None or self.camera is None or self.streamer is None:
+            raise ValueError("Hardware auto-detection failed: stage, camera and streamer are required.")
+        self.droplets = droplets if droplets is not None else getattr(getattr(self, "advanced_drop", None), "droplets", [])
+        results, frame_files = {}, {}
         self.last_stage_movements = []
-        voltage_required = self._should_apply_verify_voltage(droplet_ids, verify_voltage)
-
+        self.last_verification_attempts = {}
+        self.last_verification_frame_files = {}
+        if not positions:
+            return results, frame_files
+        voltage_required = self._should_apply_verify_voltage(list(positions), verify_voltage)
         if save_frames_path:
             from droplogic.output_paths import output_path
             save_frames_path = str(output_path("vision", save_frames_path))
         original_settings = self._snapshot_brightfield_standard_setup()
-        matrix_module = getattr(self.system_context, "electrode_matrix", None)
+        matrix_module = getattr(getattr(self, "system_context", None), "electrode_matrix", None)
         voltage_change_attempted = False
         original_voltage = None
         if matrix_module is not None and voltage_required:
+            from ...hardware.modules.electrode_matrix.voltage_profiles import preset_voltage_values
             refresh = getattr(self.system_context, "refresh_presets", None)
             if callable(refresh):
                 refresh()
@@ -170,16 +182,9 @@ class DropletPositionValidator:
                 voltage_change_attempted = True
                 self._apply_matrix_voltage_profile(verify_voltage, "VerifyVoltage")
 
-            for droplet_id in droplet_ids:
-                trajectory = plan.droplet_trajectories.get(droplet_id)
-                if trajectory is None or len(trajectory) <= frame_idx:
-                    self.logger.warning(f"No trajectory for droplet {droplet_id} at frame {frame_idx}")
-                    results[droplet_id] = False
-                    frame_files[droplet_id] = None
-                    continue
-
-                # Get expected position for this frame
-                expected_position = trajectory[frame_idx]
+            for droplet_id, expected_position in positions.items():
+                if expected_position is None:
+                    raise ValueError(f"No expected position for droplet {droplet_id}")
 
                 # Generate frame filename if saving is requested
                 frame_filename = None
@@ -188,15 +193,29 @@ class DropletPositionValidator:
                     os.makedirs(save_frames_path, exist_ok=True)
                     frame_filename = os.path.join(save_frames_path, f"validation_droplet_{droplet_id}_frame_{frame_idx}.jpg")
 
-                # Check if droplet is at expected position - move to center of droplet
-                found, saved_frame = self._check_droplet_at_position(
-                    droplet_id,
-                    expected_position,
-                    move_stage,
-                    frame_filename,
-                )
+                attempts = []
+                files = []
+                for attempt in range(3):
+                    if attempt:
+                        time.sleep(0.5)
+                    attempt_filename = frame_filename
+                    if frame_filename:
+                        import os
+                        stem, extension = os.path.splitext(frame_filename)
+                        attempt_filename = f"{stem}_attempt_{attempt + 1}{extension}"
+                    found, saved_frame = self._check_droplet_at_position(
+                        droplet_id, expected_position,
+                        move_stage if attempt == 0 else False,
+                        attempt_filename, droplets=droplets,
+                    )
+                    attempts.append(bool(found))
+                    files.append(saved_frame)
+                found = any(attempts)
+                self.last_verification_attempts[droplet_id] = attempts
+                self.last_verification_frame_files[droplet_id] = files
                 results[droplet_id] = found
-                frame_files[droplet_id] = saved_frame
+                # Keep legacy frame_files compact; all evidence is returned separately.
+                frame_files[droplet_id] = next((path for path in reversed(files) if path), None)
 
                 self.logger.info(
                     f"Droplet {droplet_id} at frame {frame_idx}, position {expected_position}: "
@@ -346,6 +365,7 @@ class DropletPositionValidator:
         return list(commanded)
 
     def _apply_matrix_voltage_profile(self, values: List[int], name: str) -> List[int]:
+        from ...hardware.modules.electrode_matrix.voltage_profiles import enforce_voltage_profile
         try:
             observed = enforce_voltage_profile(
                 self._set_matrix_voltage_profile,
@@ -512,12 +532,12 @@ class DropletPositionValidator:
             "verify_droplets brightfield warm-up timed out; continuing with the latest available frame"
         )
 
-    def _check_droplet_at_position(self, droplet_id: int, electrode_pos: Tuple[int, int], move_stage: bool = True, save_frame_path: Optional[str] = None) -> Tuple[bool, Optional[str]]:
+    def _check_droplet_at_position(self, droplet_id: int, electrode_pos: Tuple[int, int], move_stage: bool = True, save_frame_path: Optional[str] = None, droplets=None) -> Tuple[bool, Optional[str]]:
         """Check if there's a droplet at a specific electrode position by moving to its center."""
         try:
             # Calculate the center of the droplet at this position
             # We need to get the droplet object to know its shape
-            stage_coords = calculate_droplet_center(droplet_id, electrode_pos, self.advanced_drop.droplets, self.logger)
+            stage_coords = calculate_droplet_center(droplet_id, electrode_pos, droplets if droplets is not None else self.advanced_drop.droplets, self.logger)
             # Move stage to droplet center position using update_state queuing system
             if move_stage:
                 move_started_at = time.time()
@@ -541,7 +561,7 @@ class DropletPositionValidator:
                     time.sleep(0.1)  # Check every 100ms
 
                 if not motion_complete:
-                    self.logger.warning(f"Stage motion timeout after {timeout}s for droplet {droplet_id}")
+                    raise RuntimeError(f"Stage motion timeout after {timeout}s for droplet {droplet_id}")
                 else:
                     self.logger.debug(f"Stage motion completed for droplet {droplet_id}")
                 actual_stage_position = self._read_stage_position()
@@ -564,10 +584,17 @@ class DropletPositionValidator:
             self._wait_for_motion_blur_settlement()
 
             # Capture raw frame from streamer visualizer using the new thread-safe method
+            sequence = getattr(self.streamer, "frame_sequence", None)
+            if isinstance(sequence, int):
+                deadline = time.monotonic() + 3.0
+                while getattr(self.streamer, "frame_sequence", sequence) <= sequence:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("No fresh camera frame available for verification")
+                    time.sleep(0.02)
             frame = self.streamer.get_raw_frame()
             if frame is None:
                 self.logger.error("Failed to capture frame from streamer")
-                return False, None
+                raise RuntimeError("No camera frame available for verification")
 
             # Store current frame for center calculation
             self._current_frame = frame
@@ -643,7 +670,7 @@ class DropletPositionValidator:
 
         except Exception as e:
             self.logger.error(f"Error checking droplet {droplet_id} at position {electrode_pos}: {e}")
-            return False, None
+            raise RuntimeError(f"Cannot verify droplet {droplet_id}: {e}") from e
 
     def _read_stage_position(self) -> Optional[Dict[str, int]]:
         """Read the current hardware stage position for verification metadata."""
@@ -764,4 +791,3 @@ class DropletPositionValidator:
                 return True
 
         return False
-

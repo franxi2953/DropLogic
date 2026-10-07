@@ -111,6 +111,7 @@ class DropLogicMCPRuntime:
         "merge_sequential_events",
         "push_frame",
         "trim_plan_tail",
+        "recover_transport_checkpoint",
         "timeline_status",
         "pause_timeline",
         "resume_timeline",
@@ -5127,6 +5128,16 @@ class DropLogicMCPRuntime:
                 "executor": self._compact_executor_status(executor_status),
             }
 
+    def recover_transport_checkpoint(self) -> Dict[str, Any]:
+        """Stage batch recovery through the reusable AdvancedDrop transport API."""
+        advanced = self.require_advanced_drop()
+        with self._lock:
+            try:
+                result = advanced.recover_transport_checkpoint()
+            except (ValueError, RuntimeError) as exc:
+                raise DropLogicMCPError(str(exc)) from exc
+            return self.to_jsonable(result)
+
     def droplets_summary(
         self,
         droplet_ids: Optional[List[int]] = None,
@@ -6753,10 +6764,12 @@ class DropLogicMCPRuntime:
 
     def verify_droplets(
         self,
-        frame_idx: int,
+        frame_idx: Optional[int] = None,
         droplet_ids: Optional[List[int]] = None,
         save_frames_path: Optional[str] = None,
         debug: bool = False,
+        verify_voltage: bool = False,
+        expected_positions: Optional[Dict[str, List[int]]] = None,
     ) -> Dict[str, Any]:
         """Run AdvancedDrop droplet verification."""
         advanced_drop = self.require_advanced_drop()
@@ -6770,6 +6783,8 @@ class DropLogicMCPRuntime:
             droplet_ids=droplet_ids,
             save_frames_path=save_frames_path,
             debug=debug,
+            verify_voltage=verify_voltage,
+            expected_positions=expected_positions,
         )
         validation_results = None
         frame_files = None
@@ -6780,9 +6795,19 @@ class DropLogicMCPRuntime:
                 frame_files = result[1]
         validator = getattr(advanced_drop, "validator", None)
         stage_movements = getattr(validator, "last_stage_movements", []) if validator is not None else []
+        context = getattr(advanced_drop, "last_verification_context", None) or {}
+        if debug:
+            stage_movements = []
         return {
             "ok": True,
-            "frame_idx": frame_idx,
+            "frame_idx": context.get("frame_idx", frame_idx),
+            "position_source": context.get("position_source"),
+            "expected_positions": self.to_jsonable(context.get("expected_positions", {})),
+            "simulated": bool(debug),
+            "attempts": self.to_jsonable(getattr(advanced_drop, "last_verification_attempts", {})),
+            "attempt_frame_files": self.to_jsonable(getattr(advanced_drop, "last_verification_frame_files", {})),
+            "aggregation": "present_in_any_of_three_frames",
+            "verify_voltage": bool(verify_voltage),
             "result": self.to_jsonable(result),
             "validation_results": self.to_jsonable(validation_results),
             "frame_files": self.to_jsonable(frame_files),

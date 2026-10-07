@@ -29,16 +29,11 @@ This shard owns the plan -> execute -> wait -> verify loop. Use `agent-guide/14-
   call `verify_droplets(frame_idx=..., droplet_ids=...)` before continuing to
   the next checkpoint. The executor is already at the last applied frame;
   never move a droplet back to its old origin just to verify it.
-- If a checkpoint reports `verified=false`, stop before the next segment. Keep
-  the last confirmed frame as the physical reference, inspect
-  `execution_scene`/a fresh capture to locate the liquid. Save the intended
-  destinations from the schedule, trim only the unexecuted plan tail at the
-  last applied frame, apply `correct_droplet_position` if the observed
-  position differs, restore the saved destinations with
-  `update_droplet_target(s)`, and replan the remaining route. Do not continue
-  from a planned position that was not visually confirmed. If the liquid
-  cannot be located, preserve the failed evidence and hand the recovery
-  decision to the operator.
+- Verify all movers at the stopped checkpoint with one `verify_droplets` call. The tool takes three fresh images per droplet, 500 ms apart, at the same position. It reports `true` if any frame detects presence and `false` only if all three miss. Do not make three MCP calls or change voltage as a routine final retry. `null` is unknown/unverified, not missing.
+- Before the first transport, verify the starting checkpoint once so recovery has a positively confirmed origin for each small droplet.
+- For eligible `1x1`, `1xN`, or `Nx1` droplets with `false`, call `recover_transport_checkpoint()` once. It selects every failed droplet from that batch, trims only unexecuted frames, keeps passed droplets at their current confirmed sites, and appends one recovery hold frame at each failed droplet's own earlier verified position. Do not trim/correct each droplet manually.
+- Execute only the returned `frame_number`, then call `verify_droplets(droplet_ids=<recovered_ids>)` once. Recovery is a hypothesis that must be checked: it sets recovered droplets to `null`, does not prove the liquid returned, and never rewinds executed history. If recovered, set nearer cardinal targets and replan, using returned `destination_positions` to preserve the remaining objective.
+- If recovery is refused for stale/missing checkpoints, shape changes, or collisions, inspect the returned diagnosis and saved frames. If the liquid is not at its checkpoint, search between that region and the failed endpoint; correct positions only from visual evidence. In autonomous runs use bounded safe recovery/replacement attempts before requesting an unscheduled handoff.
 - A checkpoint is a recovery boundary, not proof that the final destination is
   correct. Continue only after the listed droplets are present or an explicit
   supervised recovery has established a new position.
