@@ -1,5 +1,5 @@
 ## Visualizers, Cockpit, And Stage
-- In cockpit mode, the browser/dashboard is the visualizer surface. Do not raise OpenCV windows unless the user explicitly asks for external windows.
+- In cockpit mode, the browser/harness is the visualizer surface. Do not raise OpenCV windows unless the user explicitly asks for external windows.
 - For real BoxMini runs outside cockpit mode, prepare both visualizers early unless the user says not to. `load_system(system="boxmini")` should auto-prepare them without forcing OS focus.
 - If external visualizer windows are needed and not visible, call `visualizer_status`, then `bring_visualizer_to_front("streamer")` or `bring_visualizer_to_front("matrix")`.
 - The matrix visualizer shows logical electrode plan/executor progression. The streamer shows live physical feedback from microscope or whole-chip camera.

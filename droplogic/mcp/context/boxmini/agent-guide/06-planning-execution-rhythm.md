@@ -45,7 +45,7 @@ This shard owns the plan -> execute -> wait -> verify loop. Use `agent-guide/14-
 - `start_plan` starts at frame `0`; never use it to continue a partial run. Use `resume_plan` only for an already inspected partial plan or explicit recovery. If a call would restart from frame 0, stop and inspect state.
 - `current_frame` is the next frame to execute; `executor_status.last_frame.index` is the last physical frame sent.
 - `start_plan`, `resume_plan`, and `execute_segment_to_breakpoint` reject failed plans by default. Never execute `ok=false`, `planning_success=false`, `primitive_validation.ok=false`, or `result=null`.
-- `pause_timeline` records a dashboard idle interval; `pause_plan` affects hardware execution. Resume the timeline before a new active work block when its status is paused and the system is loaded.
+- `pause_timeline` records a harness idle interval; `pause_plan` affects hardware execution. Resume the timeline before a new active work block when its status is paused and the system is loaded.
 - `cancel_execution_wait()` cancels only the wait job. Use `pause_plan()` or `stop_plan()` to affect hardware. `cancel_planning_job()` requests cooperative cancellation.
 
 ## Batching And Recovery

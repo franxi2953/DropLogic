@@ -102,7 +102,7 @@ Use these to load systems and inspect the server:
 
 When the server starts, no system is loaded. Use `load_system(...)` to create one, `close_system()` to release it, and `restart_system(...)` only after an observed failure. `capabilities()` is useful after loading because available modules depend on the active system. BOXMini loading requires every core module, including the XY stage, to initialize; a failed load closes partial resources and leaves no loaded system for the caller to use or restart automatically.
 
-`runtime_status()` defaults to `detail="compact"` and is suitable for frequent dashboard polling, including while a planner is busy. It does not start the MJPEG stream server. For queue-capable systems, `system.queue_summary.pending_commands` is the total number of unfinished commands, including commands currently being processed, and `system.queue_summary.queues` contains `CRITICAL`, `HIGH`, `MEDIUM`, and `LOW` entries with `pending_commands`, `worker_alive`, and `interval_ms`. Use `detail="full"` for raw queue sizes, last-command errors, and state-save diagnostics.
+`runtime_status()` defaults to `detail="compact"` and is suitable for frequent harness polling, including while a planner is busy. It does not start the MJPEG stream server. For queue-capable systems, `system.queue_summary.pending_commands` is the total number of unfinished commands, including commands currently being processed, and `system.queue_summary.queues` contains `CRITICAL`, `HIGH`, `MEDIUM`, and `LOW` entries with `pending_commands`, `worker_alive`, and `interval_ms`. Use `detail="full"` for raw queue sizes, last-command errors, and state-save diagnostics.
 
 ### Droplet Definition Tools
 
@@ -206,7 +206,7 @@ Use these when an agent or external app needs structured state rather than an im
 | `matrix_summary` | Return exact compact active matrix ranges; zeros are implicit |
 | `execution_scene` | Return compact plan/executor/matrix/droplet scene state |
 
-`execution_scene` combines the pieces most dashboards need: executor cursor, last applied frame, current plan frame summary, active matrix ranges, current event, droplet positions, targets, bounding boxes, and bounded paths. It uses the same compact matrix encoding as `matrix_summary`, so it is safe for normal MCP use. By default it does not return every droplet cell; request `include_droplet_cells=true` only when a client needs those cells and can handle the extra context.
+`execution_scene` combines the pieces most harnesss need: executor cursor, last applied frame, current plan frame summary, active matrix ranges, current event, droplet positions, targets, bounding boxes, and bounded paths. It uses the same compact matrix encoding as `matrix_summary`, so it is safe for normal MCP use. By default it does not return every droplet cell; request `include_droplet_cells=true` only when a client needs those cells and can handle the extra context.
 
 Use `matrix_summary` when the question is only about the electrode matrix. Use `execution_scene` when the question is about how the matrix relates to the plan, executor frame, events, and droplets. Use `visualizer_frame` only when the agent needs pixels.
 

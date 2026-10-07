@@ -16,7 +16,7 @@ El executor tambien es la autoridad de runtime mas util para apps externas que q
 - coordina visualizadores de matriz y streamer
 - graba video sincronizado con el executor mediante `SegmentedVideoWriter`
 - escribe diagnosticos cuando la ejecucion hasta breakpoint agota el tiempo
-- expone estado compacto de runtime que dashboards u otras apps pueden renderizar sin leer internals crudos de hardware
+- expone estado compacto de runtime que harnesss u otras apps pueden renderizar sin leer internals crudos de hardware
 
 ## Uso Tipico
 
@@ -102,7 +102,7 @@ Las UIs externas deberian tratar el executor y el plan como una fuente estructur
 - `plan.events` y `plan.event_id_per_frame` para etiquetas de pasos del protocolo.
 - `system.advanced_drop.droplets` para forma, target, prioridad y metadata de vital-space de cada gota.
 
-Para dashboards de navegador u otras apps, usa un DTO compacto. No envies la matriz completa 128 x 128 como JSON anidado en cada update si solo necesitas renderizar; codifica electrodos activos como rangos por fila o spans de celdas activas.
+Para harnesss de navegador u otras apps, usa un DTO compacto. No envies la matriz completa 128 x 128 como JSON anidado en cada update si solo necesitas renderizar; codifica electrodos activos como rangos por fila o spans de celdas activas.
 
 Ejemplo de forma:
 
@@ -142,7 +142,7 @@ Ejemplo de forma:
 }
 ```
 
-Este es el patron para integraciones tipo dashboard: la app renderiza su propio canvas de matriz desde estado de plan/executor, mientras que los frames del visualizer OpenCV quedan como fallback para debug o snapshots directos. En MCP, `execution_scene` expone la misma idea como una tool compacta y acotada de estado. Aun asi, los agentes deberian preferir resumenes mas pequenos como `plan_summary`, `executor_status`, `droplets_summary` y `matrix_summary` cuando no necesitan la escena combinada.
+Este es el patron para integraciones tipo harness: la app renderiza su propio canvas de matriz desde estado de plan/executor, mientras que los frames del visualizer OpenCV quedan como fallback para debug o snapshots directos. En MCP, `execution_scene` expone la misma idea como una tool compacta y acotada de estado. Aun asi, los agentes deberian preferir resumenes mas pequenos como `plan_summary`, `executor_status`, `droplets_summary` y `matrix_summary` cuando no necesitan la escena combinada.
 
 ## Guardar El Protocolo
 

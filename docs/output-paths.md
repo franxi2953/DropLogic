@@ -26,7 +26,7 @@ previous programmatic overrides; supplying just one category updates that catego
 Unknown category names fail with an error instead of silently using another path.
 
 For MCP: `droplogic-mcp --output-config config.toml --config config.json`, or set
-`DROPLOGIC_OUTPUT_CONFIG` to the TOML file before starting Python. The dashboard
+`DROPLOGIC_OUTPUT_CONFIG` to the TOML file before starting Python. The harness
 can also pass `DROPLOGIC_OUTPUT_ROOT`, `DROPLOGIC_CAPTURE_ROOT`, `DROPLOGIC_LOG_DIR`
 and `DROPLOGIC_RUNTIME_DIR` to its child process. `config.json` remains hardware
 configuration and calibration; output TOML is independent.

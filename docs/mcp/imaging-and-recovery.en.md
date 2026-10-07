@@ -27,8 +27,8 @@ metadata against real hardware after deploying a new SDK or camera version.
 
 The DropLogic runtime owns one durable latest experiment per hardware configuration:
 `config.experiment.json.gz` beside `config.json` (the basename follows a custom
-configuration filename). It is independent of dashboard run IDs, agents and browser
-storage. Starting another dashboard run does not reset it or import an old goal/chat.
+configuration filename). It is independent of harness run IDs, agents and browser
+storage. Starting another harness run does not reset it or import an old goal/chat.
 
 Saving runs automatically approximately once per second and after non-passive MCP
 operations. It copies state under the runtime/planner and executor locks, at a
@@ -55,13 +55,13 @@ ready to continue or extend; unfinished melting holds repeat when explicitly res
 
 The empty state of a newly initialized runtime cannot overwrite a pending saved
 experiment. Failed automatic recovery leaves the original file intact and exposes
-`restore_latest_experiment()` for retry. The dashboard displays the failure and a
+`restore_latest_experiment()` for retry. The harness displays the failure and a
 retry button. `reset_matrix=true` explicitly starts fresh and archives the previous
-experiment file. It is not implied by switching dashboard runs.
+experiment file. It is not implied by switching harness runs.
 
 `save_runtime_checkpoint(output_path=...)` remains available to export an additional
 copy while execution/melting are paused. `restore_runtime_checkpoint(input_path=...)`
-applies that exported state in the same way. A dashboard scene/browser preview and
+applies that exported state in the same way. A harness scene/browser preview and
 `save_protocol` alone are not equivalent to a full runtime snapshot. Legacy sessions
 that never saved one cannot retroactively recover missing executable frames.
 
@@ -75,6 +75,6 @@ this developer document and saved diagnostics, not the always-pinned guide.
 The capture tool returns image paths with droplet/channel identity, success or
 failure, actionable errors and `metadata_path`. The complete runtime result is
 saved to that artifact before the MCP response is projected to its public fields.
-Acquisition diagnostics are also omitted from routine dashboard photo events;
+Acquisition diagnostics are also omitted from routine harness photo events;
 the metadata reference remains available for an explicit audit. New internal
 capture fields do not automatically become new model-context fields.

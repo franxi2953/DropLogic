@@ -98,7 +98,7 @@ agent 通常应通过 `AdvancedDrop` 和 `PlanExecutor` 控制实验，而不是
 
 `capabilities()` 是 agent 的最佳第一步，因为可用模块取决于加载的系统。加载 BOXMini 时，包括 XY stage 在内的所有核心模块都必须成功初始化；加载失败会关闭部分初始化的资源，并且不会留下可供调用方使用或自动重启的已加载系统。
 
-`runtime_status()` 默认使用 `detail="compact"`，适合 dashboard 频繁轮询，即使 planner 正忙也可以使用。它不会启动 MJPEG stream server。对于支持 queue 的系统，`system.queue_summary.pending_commands` 是尚未完成的命令总数（包括正在处理的命令），`system.queue_summary.queues` 包含 `CRITICAL`、`HIGH`、`MEDIUM` 和 `LOW` 条目，每项提供 `pending_commands`、`worker_alive` 和 `interval_ms`。使用 `detail="full"` 可查看原始 queue size、last-command error 和 state-save diagnostics。
+`runtime_status()` 默认使用 `detail="compact"`，适合 harness 频繁轮询，即使 planner 正忙也可以使用。它不会启动 MJPEG stream server。对于支持 queue 的系统，`system.queue_summary.pending_commands` 是尚未完成的命令总数（包括正在处理的命令），`system.queue_summary.queues` 包含 `CRITICAL`、`HIGH`、`MEDIUM` 和 `LOW` 条目，每项提供 `pending_commands`、`worker_alive` 和 `interval_ms`。使用 `detail="full"` 可查看原始 queue size、last-command error 和 state-save diagnostics。
 
 ### Droplet Definition Tools
 

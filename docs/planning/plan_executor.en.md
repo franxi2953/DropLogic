@@ -16,7 +16,7 @@ The executor is also the best runtime authority for external applications that n
 - coordinates matrix and streamer visualizers
 - records executor-synchronized video through `SegmentedVideoWriter`
 - writes diagnostic reports when breakpoint execution times out
-- exposes compact runtime state that dashboards or other apps can render without reading raw hardware internals
+- exposes compact runtime state that harnesss or other apps can render without reading raw hardware internals
 
 ## Typical Use
 
@@ -249,7 +249,7 @@ External UIs should treat the executor and the plan as a structured scene source
 - `plan.events` and `plan.event_id_per_frame` for protocol step labels.
 - `system.advanced_drop.droplets` for droplet shape, target, priority, and vital-space metadata.
 
-Use a compact DTO for browser dashboards or other apps. Do not stream the full 128 x 128 matrix as raw nested JSON on every update if the app only needs rendering; encode active electrodes as row ranges or active-cell spans.
+Use a compact DTO for browser harnesss or other apps. Do not stream the full 128 x 128 matrix as raw nested JSON on every update if the app only needs rendering; encode active electrodes as row ranges or active-cell spans.
 
 Example shape:
 
@@ -289,7 +289,7 @@ Example shape:
 }
 ```
 
-This is the pattern used by dashboard-style integrations: the app renders its own matrix canvas from plan/executor state, while OpenCV visualizer frames remain a fallback for debugging or direct snapshots. In MCP, `execution_scene` exposes this same idea as a compact, bounded state tool. Agents should still prefer smaller summaries such as `plan_summary`, `executor_status`, `droplets_summary`, and `matrix_summary` when they do not need the combined scene.
+This is the pattern used by harness-style integrations: the app renders its own matrix canvas from plan/executor state, while OpenCV visualizer frames remain a fallback for debugging or direct snapshots. In MCP, `execution_scene` exposes this same idea as a compact, bounded state tool. Agents should still prefer smaller summaries such as `plan_summary`, `executor_status`, `droplets_summary`, and `matrix_summary` when they do not need the combined scene.
 
 ## Runtime Droplet Position
 

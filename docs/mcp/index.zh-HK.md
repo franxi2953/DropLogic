@@ -98,7 +98,7 @@ agent 通常應該透過 `AdvancedDrop` 同 `PlanExecutor` 控制實驗，而唔
 
 `capabilities()` 係 agent 嘅最佳第一步，因為可用模組取決於已載入嘅系統。載入 BOXMini 時，包括 XY stage 在內嘅所有核心模組都必須成功初始化；載入失敗會關閉部分初始化資源，亦唔會留下可供 caller 使用或自動重啟嘅已載入 system。
 
-`runtime_status()` 預設使用 `detail="compact"`，適合 dashboard 頻密輪詢，即使 planner 正忙亦可以使用。佢唔會啟動 MJPEG stream server。對支援 queue 嘅 system，`system.queue_summary.pending_commands` 係未完成命令總數（包括處理中嘅命令），而 `system.queue_summary.queues` 包含 `CRITICAL`、`HIGH`、`MEDIUM` 同 `LOW` entries，每項提供 `pending_commands`、`worker_alive` 同 `interval_ms`。使用 `detail="full"` 可以查看原始 queue size、last-command error 同 state-save diagnostics。
+`runtime_status()` 預設使用 `detail="compact"`，適合 harness 頻密輪詢，即使 planner 正忙亦可以使用。佢唔會啟動 MJPEG stream server。對支援 queue 嘅 system，`system.queue_summary.pending_commands` 係未完成命令總數（包括處理中嘅命令），而 `system.queue_summary.queues` 包含 `CRITICAL`、`HIGH`、`MEDIUM` 同 `LOW` entries，每項提供 `pending_commands`、`worker_alive` 同 `interval_ms`。使用 `detail="full"` 可以查看原始 queue size、last-command error 同 state-save diagnostics。
 
 ### Droplet Definition Tools
 

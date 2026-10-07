@@ -100,7 +100,7 @@ El servidor expone varios grupos de tools.
 
 Cuando el servidor arranca, no hay ningun sistema cargado. Usa `load_system(...)` para crear uno, `close_system()` para liberarlo y `restart_system(...)` solo tras un fallo observado. `capabilities()` es util despues de cargar, porque los modulos disponibles dependen del sistema activo. La carga de BOXMini requiere que se inicialicen todos los modulos principales, incluido el XY stage; una carga fallida cierra los recursos parciales y no deja ningun sistema cargado que el caller pueda usar o reiniciar automaticamente.
 
-`runtime_status()` usa `detail="compact"` por defecto y es adecuado para polling frecuente del dashboard, incluso mientras el planner esta ocupado. No inicia el servidor MJPEG. En sistemas con colas, `system.queue_summary.pending_commands` es el numero total de comandos sin finalizar, incluidos los que se estan procesando, y `system.queue_summary.queues` contiene entradas `CRITICAL`, `HIGH`, `MEDIUM` y `LOW` con `pending_commands`, `worker_alive` e `interval_ms`. Usa `detail="full"` para ver tamanos de cola sin resumir, errores del ultimo comando y diagnosticos de guardado de estado.
+`runtime_status()` usa `detail="compact"` por defecto y es adecuado para polling frecuente del harness, incluso mientras el planner esta ocupado. No inicia el servidor MJPEG. En sistemas con colas, `system.queue_summary.pending_commands` es el numero total de comandos sin finalizar, incluidos los que se estan procesando, y `system.queue_summary.queues` contiene entradas `CRITICAL`, `HIGH`, `MEDIUM` y `LOW` con `pending_commands`, `worker_alive` e `interval_ms`. Usa `detail="full"` para ver tamanos de cola sin resumir, errores del ultimo comando y diagnosticos de guardado de estado.
 
 ### Definicion De Gotas
 
@@ -202,7 +202,7 @@ Usa estas tools cuando un agente o una app externa necesita estado estructurado 
 | `matrix_summary` | Devuelve rangos activos compactos de matriz; los ceros son implicitos |
 | `execution_scene` | Devuelve estado compacto de plan/executor/matriz/gotas |
 
-`execution_scene` combina lo que normalmente necesita un dashboard: cursor del executor, ultimo frame aplicado, resumen del frame de plan, rangos activos de matriz, evento actual, posiciones de gotas, targets, bounding boxes y paths acotados. Usa la misma codificacion compacta de matriz que `matrix_summary`, asi que es segura para uso MCP normal. Por defecto no devuelve cada celda de cada gota; pide `include_droplet_cells=true` solo si el cliente necesita esas celdas y puede asumir mas contexto.
+`execution_scene` combina lo que normalmente necesita un harness: cursor del executor, ultimo frame aplicado, resumen del frame de plan, rangos activos de matriz, evento actual, posiciones de gotas, targets, bounding boxes y paths acotados. Usa la misma codificacion compacta de matriz que `matrix_summary`, asi que es segura para uso MCP normal. Por defecto no devuelve cada celda de cada gota; pide `include_droplet_cells=true` solo si el cliente necesita esas celdas y puede asumir mas contexto.
 
 Usa `matrix_summary` si la pregunta es solo sobre la matriz de electrodos. Usa `execution_scene` si la pregunta relaciona matriz, plan, frame del executor, eventos y gotas. Usa `visualizer_frame` solo cuando el agente necesita pixeles.
 
