@@ -159,7 +159,7 @@ class DropletPositionValidator:
         self.last_verification_frame_files = {}
         if not positions:
             return results, frame_files
-        voltage_required = self._should_apply_verify_voltage(list(positions), verify_voltage)
+        voltage_required = bool(verify_voltage)
         if save_frames_path:
             from droplogic.output_paths import output_path
             save_frames_path = str(output_path("vision", save_frames_path))

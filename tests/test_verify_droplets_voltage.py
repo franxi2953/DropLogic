@@ -78,13 +78,13 @@ def test_square_droplet_skips_verify_voltage_in_auto_mode(verification):
     assert driver.initialized_voltages == PREVIOUS
 
 
-def test_non_square_droplet_uses_verify_voltage_in_auto_mode(verification):
+def test_non_square_droplet_keeps_voltage_in_default_mode(verification):
     validator, events, driver = verification
     validator.advanced_drop.droplets = [
         SimpleNamespace(id=7, shape={(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)})
     ]
     assert validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7], verify_voltage=None) == ({7: True}, {7: None})
-    assert [value for kind, value in events if kind == "voltage"] == [VERIFY, PREVIOUS]
+    assert [value for kind, value in events if kind == "voltage"] == []
     assert driver.initialized_voltages == PREVIOUS
 
 

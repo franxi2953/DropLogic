@@ -1796,7 +1796,9 @@ class DropLogicMCPRuntime:
         module = getattr(system, "electrode_matrix", None)
         try:
             raw_values = None
-            if module is not None and hasattr(module, "_query_voltage"):
+            if module is not None and hasattr(module, "_query_voltage_once"):
+                raw_values = module._query_voltage_once()
+            elif module is not None and hasattr(module, "_query_voltage"):
                 raw_values = module._query_voltage()
             elif module is not None and hasattr(getattr(module, "matrix", None), "_query_voltage"):
                 raw_values = module.matrix._query_voltage()
