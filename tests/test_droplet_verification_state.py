@@ -18,13 +18,15 @@ def _advanced_with_parent_child():
         droplet_trajectories={7: [(10, 10)]},
         active_droplets_per_frame=[[7]],
     )
+    advanced.executor = SimpleNamespace(last_applied_frame_index=0, last_applied_frame_plan=advanced.plan,
+        last_applied_frame_active_droplet_ids=[7], last_applied_frame_droplets=list(advanced.droplets))
     advanced.validator = Mock(last_stage_movements=[])
     return advanced
 
 
 def test_verify_persists_state_for_checked_droplet_and_parent_then_mutation_clears_it():
     advanced = _advanced_with_parent_child()
-    advanced.validator.validate_sipp_frame.return_value = ({7: False}, {})
+    advanced.validator.validate_positions.return_value = ({7: False}, {})
 
     result = advanced.verify_droplets(frame_idx=0, droplet_ids=[7])
 

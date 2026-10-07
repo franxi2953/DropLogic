@@ -1202,19 +1202,24 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
 
     @mcp.tool()
     def verify_droplets(
-        frame_idx: int,
+        frame_idx: Optional[int] = None,
         droplet_ids: Optional[List[int]] = None,
         save_frames_path: Optional[str] = None,
         debug: bool = False,
+        verify_voltage: bool = False,
+        expected_positions: Optional[Dict[str, List[int]]] = None,
     ) -> Dict[str, Any]:
-        """Verify droplet positions for a plan frame.
+        """One call checks each droplet in three fresh frames, 500 ms apart.
 
-        Pass save_frames_path to save one brightfield debug image per checked
-        droplet; failed checks without saved frames should be treated as
-        inconclusive during real BoxMini operation. Relative save_frames_path
-        values are saved under the managed DropLogic capture directory. The
-        returned ``droplets`` summary contains the persisted ``verified`` value
-        for each checked droplet and its recorded parent(s).
+        Omit frame_idx to inspect the last applied checkpoint. Presence in any
+        frame yields true; all three misses yield false. null means unchecked,
+        invalidated or inconclusive, never absence. Movement clears verified.
+        Voltage is unchanged by default; use verify_voltage=true only for an
+        important ambiguous irregular-shape check, then inspect saved images.
+        Pass save_frames_path for all three evidence images per droplet.
+        expected_positions permits explicit camera searches without a plan.
+        After failed narrow transport, recover_transport_checkpoint handles
+        every failed mover in one batch; do not correct droplets one by one.
         """
         return _runtime_call(
             runtime.verify_droplets,
@@ -1222,6 +1227,8 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             droplet_ids=droplet_ids,
             save_frames_path=save_frames_path,
             debug=debug,
+            verify_voltage=verify_voltage,
+            expected_positions=expected_positions,
         )
 
     @mcp.tool()
@@ -1561,6 +1568,20 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             inline_wait_max_seconds=inline_wait_max_seconds,
             inline_wait_margin_seconds=inline_wait_margin_seconds,
         )
+
+    @mcp.tool()
+    def recover_transport_checkpoint() -> Dict[str, Any]:
+        """Recover all failed narrow droplets from the latest verified movement.
+
+        Requires a paused executor and earlier verified checkpoints. Trims only
+        unexecuted frames and appends one hold frame at each failed droplet's
+        prior checkpoint; passing droplets stay at their newly verified sites.
+        Refuses missing/stale checkpoints, collisions and changed shapes.
+        Execute the returned frame_number and verify recovered_ids once before
+        replanning. Recovered droplets are null (unknown), never false/true by
+        assumption. Returns original destinations for the remaining route.
+        """
+        return _runtime_call(runtime.recover_transport_checkpoint)
 
     @mcp.tool()
     def transport_checkpoint_schedule(

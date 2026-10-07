@@ -1443,6 +1443,26 @@ class PlanExecutor:
 
     def _record_last_applied_frame(self, frame_idx: int, frame_matrix, active_droplets=None):
         """Record the last matrix frame successfully sent to hardware."""
+        # Verification at a breakpoint expires when that droplet moves again,
+        # even when no new planning call occurred between the two frames.
+        previous_plan = getattr(self, "last_applied_frame_plan", None)
+        previous_index = getattr(self, "last_applied_frame_index", None)
+        previous_droplets = {d.id: d for d in getattr(self, "last_applied_frame_droplets", [])}
+        for droplet in self.advanced_drop.droplets:
+            path = self.current_plan.droplet_trajectories.get(droplet.id, [])
+            old_path = getattr(previous_plan, "droplet_trajectories", {}).get(droplet.id, [])
+            old_position = old_path[previous_index] if previous_index is not None and previous_index < len(old_path) else None
+            position = path[frame_idx] if frame_idx < len(path) else None
+            old_droplet = previous_droplets.get(droplet.id)
+            if position != old_position or (old_droplet is not None and droplet.shape != old_droplet.shape):
+                droplet.verified = None
+                parent_ids = set(getattr(droplet, "parent_ids", []) or [])
+                if getattr(droplet, "parent", None) is not None:
+                    parent_ids.add(droplet.parent)
+                for parent_id in parent_ids:
+                    parent = next((d for d in self.advanced_drop.droplets if d.id == parent_id), None)
+                    if parent is not None:
+                        parent.verified = None
         try:
             matrix_copy = frame_matrix.copy() if hasattr(frame_matrix, "copy") else frame_matrix
         except Exception:
@@ -1761,7 +1781,7 @@ class PlanExecutor:
         """Handle position verification."""
         if self.validator and hasattr(self.validator, 'validate_sipp_frame'):
             try:
-                verification = self.validator.validate_sipp_frame(frame_idx=frame_idx)
+                verification = self.validator.validate_sipp_frame(frame_idx=frame_idx, plan=self.current_plan)
                 logger.debug(f"Verification at frame {frame_idx}: {verification}")
             except Exception as e:
                 logger.warning(f"Verification failed at frame {frame_idx}: {e}")

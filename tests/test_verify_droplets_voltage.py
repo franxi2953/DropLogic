@@ -22,7 +22,7 @@ def verification(monkeypatch):
     events = []
     driver = SimpleNamespace(initialized_voltages=list(PREVIOUS))
     module = SimpleNamespace(matrix=driver, _query_voltage=lambda: list(driver.initialized_voltages))
-    advanced = SimpleNamespace(plan=SimpleNamespace(droplet_trajectories={7: [(10, 11)]}), droplets=[])
+    advanced = SimpleNamespace(plan=SimpleNamespace(frames=[object()], droplet_trajectories={7: [(10, 11)]}), droplets=[])
 
     def update_state(path, values):
         events.append(("voltage", list(values)))
@@ -44,7 +44,7 @@ def verification(monkeypatch):
     validator._ensure_brightfield_standard_setup = Mock()
     validator._restore_brightfield_standard_setup = Mock()
     validator._check_droplet_at_position = Mock(
-        side_effect=lambda *args: (events.append(("photo", args)), (True, None))[1]
+        side_effect=lambda *args, **kwargs: (events.append(("photo", args)), (True, None))[1]
     )
     clock = [0.0]
     monkeypatch.setattr(
@@ -60,8 +60,11 @@ def verification(monkeypatch):
 
 def test_verification_applies_verify_before_photo_and_restores_commanded_profile(verification):
     validator, events, driver = verification
-    assert validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7]) == ({7: True}, {7: None})
-    assert events == [("voltage", VERIFY), ("sleep", 0.5), ("photo", (7, (10, 11), True, None)), ("voltage", PREVIOUS), ("sleep", 0.5)]
+    assert validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7], verify_voltage=True) == ({7: True}, {7: None})
+    assert [values for kind, values in events if kind == "voltage"] == [VERIFY, PREVIOUS]
+    assert [args[2] for kind, args in events if kind == "photo"] == [True, False, False]
+    assert events[0] == ("voltage", VERIFY)
+    assert events[-2:] == [("voltage", PREVIOUS), ("sleep", 0.5)]
     assert driver.initialized_voltages == PREVIOUS
 
 
@@ -70,7 +73,7 @@ def test_square_droplet_skips_verify_voltage_in_auto_mode(verification):
     validator.advanced_drop.droplets = [
         SimpleNamespace(id=7, shape={(0, 0), (0, 1), (1, 0), (1, 1)})
     ]
-    assert validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7]) == ({7: True}, {7: None})
+    assert validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7], verify_voltage=None) == ({7: True}, {7: None})
     assert [value for kind, value in events if kind == "voltage"] == []
     assert driver.initialized_voltages == PREVIOUS
 
@@ -80,7 +83,7 @@ def test_non_square_droplet_uses_verify_voltage_in_auto_mode(verification):
     validator.advanced_drop.droplets = [
         SimpleNamespace(id=7, shape={(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)})
     ]
-    assert validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7]) == ({7: True}, {7: None})
+    assert validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7], verify_voltage=None) == ({7: True}, {7: None})
     assert [value for kind, value in events if kind == "voltage"] == [VERIFY, PREVIOUS]
     assert driver.initialized_voltages == PREVIOUS
 
@@ -102,7 +105,7 @@ def test_verification_does_not_send_measured_run_voltage_as_target(verification)
     module._query_voltage = Mock(return_value=[61, 56] + RUN[2:])
     module._query_voltage_once = lambda: [value + (1 if index < 2 else 0)
                                         for index, value in enumerate(driver.initialized_voltages)]
-    assert validator.validate_sipp_frame(0, [7]) == ({7: True}, {7: None})
+    assert validator.validate_sipp_frame(0, [7], verify_voltage=True) == ({7: True}, {7: None})
     assert [value for kind, value in events if kind == "voltage"] == [VERIFY, RUN]
     assert driver.initialized_voltages == RUN
 
@@ -113,7 +116,7 @@ def test_verification_restores_still_instead_of_always_using_run(verification):
     driver.initialized_voltages = list(still)
     validator.system_context.electrode_matrix._query_voltage = lambda: [41, 41] + RUN[2:]
     validator.system_context.electrode_matrix._query_voltage_once = lambda: driver.initialized_voltages
-    assert validator.validate_sipp_frame(0, [7]) == ({7: True}, {7: None})
+    assert validator.validate_sipp_frame(0, [7], verify_voltage=True) == ({7: True}, {7: None})
     assert [value for kind, value in events if kind == "voltage"] == [VERIFY, still]
 
 
@@ -122,7 +125,7 @@ def test_stale_entry_readback_does_not_replace_commanded_profile(verification):
     driver.initialized_voltages = list(RUN)
     validator.system_context.electrode_matrix._query_voltage = lambda: [20, 21] + RUN[2:]
     validator.system_context.electrode_matrix._query_voltage_once = lambda: driver.initialized_voltages
-    assert validator.validate_sipp_frame(0, [7]) == ({7: True}, {7: None})
+    assert validator.validate_sipp_frame(0, [7], verify_voltage=True) == ({7: True}, {7: None})
     assert [value for kind, value in events if kind == "voltage"] == [VERIFY, RUN]
 
 
@@ -131,7 +134,7 @@ def test_missing_commanded_profile_fails_before_changing_voltage(verification):
     del driver.initialized_voltages
     validator.system_context.electrode_matrix._query_voltage = lambda: RUN
     with pytest.raises(RuntimeError, match="commanded voltage profile is unavailable"):
-        validator.validate_sipp_frame(0, [7])
+        validator.validate_sipp_frame(0, [7], verify_voltage=True)
     validator._check_droplet_at_position.assert_not_called()
     assert not any(kind == "voltage" for kind, _ in events)
 
@@ -140,7 +143,7 @@ def test_verification_restores_previous_profile_after_camera_error(verification)
     validator, events, driver = verification
     validator._check_droplet_at_position.side_effect = RuntimeError("camera failure")
     with pytest.raises(RuntimeError, match="camera failure"):
-        validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
+        validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7], verify_voltage=True)
     assert ("voltage", PREVIOUS) in events
     assert driver.initialized_voltages == PREVIOUS
 
@@ -149,7 +152,7 @@ def test_missing_hardware_readback_fails_closed_before_photo(verification):
     validator, events, _ = verification
     validator.system_context.electrode_matrix._query_voltage = None
     with pytest.raises(RuntimeError, match="hardware readback is unavailable"):
-        validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
+        validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7], verify_voltage=True)
     validator._check_droplet_at_position.assert_not_called()
     assert not any(event[0] == "voltage" for event in events)
 
@@ -160,7 +163,7 @@ def test_restoration_readback_mismatch_reports_voltage_alarm(verification):
     query_results = [list(PREVIOUS), list(VERIFY), *([mismatch] * 4)]
     validator.system_context.electrode_matrix._query_voltage = Mock(side_effect=query_results)
     with pytest.raises(RuntimeError, match="Voltage alarm"):
-        validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
+        validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7], verify_voltage=True)
     assert ("voltage", PREVIOUS) in events
     assert driver.initialized_voltages == PREVIOUS
 
@@ -169,7 +172,7 @@ def test_out_of_tolerance_prevents_photo_and_reports_alarm(verification):
     validator, events, driver = verification
     validator.system_context.electrode_matrix._query_voltage = lambda: [48, 48] + driver.initialized_voltages[2:]
     with pytest.raises(RuntimeError, match="Voltage alarm"):
-        validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
+        validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7], verify_voltage=True)
     validator._check_droplet_at_position.assert_not_called()
     assert events.count(("voltage", VERIFY)) == 4
 
@@ -250,14 +253,14 @@ def test_verification_uses_single_readback_schedule_before_photo(verification):
         RuntimeError("InquireVolt failed with code -2"),
         VERIFY, PREVIOUS,
     ])
-    assert validator.validate_sipp_frame(0, [7]) == ({7: True}, {7: None})
+    assert validator.validate_sipp_frame(0, [7], verify_voltage=True) == ({7: True}, {7: None})
     module._query_voltage.assert_called_once_with()
     assert module._query_voltage_once.call_count == 5
-    assert events == [
-        ("voltage", VERIFY), ("sleep", 0.5), ("sleep", 0.25),
-        ("sleep", 0.25), ("sleep", 0.25), ("photo", (7, (10, 11), True, None)),
-        ("voltage", PREVIOUS), ("sleep", 0.5),
-    ]
+    assert events[0] == ("voltage", VERIFY)
+    assert [kind for kind, _ in events].count("photo") == 3
+    assert [seconds for kind, seconds in events if kind == "sleep"] == [0.5, 0.25, 0.25, 0.25, 0.5, 0.5, 0.5]
+    assert events[-2] == ("voltage", PREVIOUS)
+    assert events[-1] == ("sleep", 0.5)
     assert driver.initialized_voltages == PREVIOUS
 
 
@@ -285,10 +288,10 @@ def test_voltage_restoration_retries_before_verification_returns(verification):
         RuntimeError("InquireVolt failed with code -2"),
         PREVIOUS,
     ])
-    assert validator.validate_sipp_frame(0, [7]) == ({7: True}, {7: None})
+    assert validator.validate_sipp_frame(0, [7], verify_voltage=True) == ({7: True}, {7: None})
     assert events.count(("voltage", PREVIOUS)) == 1
     assert [seconds for kind, seconds in events if kind == "sleep"] == [
-        0.5, 0.5, 0.25, 0.25, 0.25,
+        0.5, 0.5, 0.5, 0.5, 0.25, 0.25, 0.25,
     ]
     assert driver.initialized_voltages == PREVIOUS
 
@@ -296,14 +299,14 @@ def test_voltage_restoration_retries_before_verification_returns(verification):
 def test_updated_preset_is_used_on_next_verification(verification):
     validator, events, _ = verification
     validator.system_context.state["presets"]["electrode_matrix"]["VerifyVoltage"]["values"][0] = 22
-    validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
+    validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7], verify_voltage=True)
     assert events[0] == ("voltage", [22] + VERIFY[1:])
 
 
 def test_legacy_preset_zeros_unsupported_channels(verification):
     validator, events, _ = verification
     validator.system_context.state["presets"]["electrode_matrix"]["VerifyVoltage"]["values"][4:] = [55] * 5
-    validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7])
+    validator.validate_sipp_frame(frame_idx=0, droplet_ids=[7], verify_voltage=True)
     assert events[0] == ("voltage", VERIFY)
 
 

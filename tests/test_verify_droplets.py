@@ -16,7 +16,8 @@ from droplogic.utils.advanced_drop.feedback import DropletPositionValidator
 @pytest.fixture
 def advanced():
     a = AdvancedDrop.__new__(AdvancedDrop)
-    a.droplets = [create_droplet(7, (90, 90), (95, 95), width=2, height=2)]
+    a.droplets = DropletList(SimpleNamespace(logger=Mock()), a)
+    a.droplets.append(create_droplet(7, (90, 90), (95, 95), width=2, height=2))
     plan = SimpleNamespace(
         frames=[object(), object(), object()],
         droplet_trajectories={7: [(10, 10), (10, 11), (90, 90)], 1: [(0, 0)] * 3},
@@ -146,7 +147,10 @@ def test_shared_vision_pipeline_restores_settings_and_forwards_shape(failure):
             v.validate_positions({7: (60, 61)}, droplets=droplets)
     else:
         assert v.validate_positions({7: (60, 61)}, droplets=droplets) == ({7: False}, {7: None})
-    v._check_droplet_at_position.assert_called_once_with(7, (60, 61), True, None, droplets=droplets)
+    if failure:
+        v._check_droplet_at_position.assert_called_once_with(7, (60, 61), True, None, droplets=droplets)
+    else:
+        assert [call.args[2] for call in v._check_droplet_at_position.call_args_list] == [True, False, False]
     v._restore_brightfield_standard_setup.assert_called_once_with(settings)
 
 
