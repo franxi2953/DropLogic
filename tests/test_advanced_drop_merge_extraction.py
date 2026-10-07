@@ -1098,6 +1098,115 @@ class LinearExtractionRegressionTests(unittest.TestCase):
                 linear_vital_space=2,
             )
 
+    def test_linear_extraction_rejects_reservoir_sweep_collision_before_mutation(self):
+        reservoir = make_droplet(
+            100,
+            (40, 40),
+            {(row, col) for row in range(4) for col in range(4)},
+            vital_space=0,
+        )
+        blocker = make_droplet(200, (40, 46), {(0, 0)}, vital_space=0)
+        droplets = [reservoir, blocker]
+        plan = make_plan(droplets, active_ids=[100, 200])
+        original_shape = set(reservoir.shape)
+        original_origin = reservoir.origin_corner
+
+        with self.assertRaisesRegex(ValueError, r"reservoir sweep at step .*collide.*droplet 200"):
+            reservoir_extraction(
+                droplets,
+                MATRIX,
+                100,
+                "linear",
+                existing_plan=plan,
+                linear_direction=(0, 1),
+                linear_drop_shape=(1, 1),
+                linear_drops_number=2,
+                linear_space_per_col=2,
+                linear_space_per_row=2,
+                linear_vital_space=0,
+            )
+
+        self.assertEqual([droplet.id for droplet in droplets], [100, 200])
+        self.assertEqual(reservoir.shape, original_shape)
+        self.assertEqual(reservoir.origin_corner, original_origin)
+
+    def test_linear_extraction_rejects_reservoir_vital_space_conflict(self):
+        reservoir = make_droplet(
+            100,
+            (40, 40),
+            {(row, col) for row in range(4) for col in range(4)},
+            vital_space=0,
+        )
+        # At sweep step 3 the reservoir reaches column 46. The blocker at
+        # column 47 is outside the body but inside its one-electrode vital space.
+        blocker = make_droplet(200, (40, 47), {(0, 0)}, vital_space=1)
+        droplets = [reservoir, blocker]
+        plan = make_plan(droplets, active_ids=[100, 200])
+
+        with self.assertRaisesRegex(ValueError, r"reservoir sweep at step .*vital spaces"):
+            reservoir_extraction(
+                droplets,
+                MATRIX,
+                100,
+                "linear",
+                existing_plan=plan,
+                linear_direction=(0, 1),
+                linear_drop_shape=(1, 1),
+                linear_drops_number=2,
+                linear_space_per_col=2,
+                linear_space_per_row=2,
+                linear_vital_space=0,
+            )
+
+    def test_linear_extraction_rejects_non_cardinal_direction(self):
+        droplets, plan = self.make_reservoir_case()
+
+        with self.assertRaisesRegex(ValueError, r"cardinal unit step"):
+            reservoir_extraction(
+                droplets,
+                MATRIX,
+                100,
+                "linear",
+                existing_plan=plan,
+                linear_direction=(1, 1),
+                linear_drop_shape=(1, 1),
+                linear_drops_number=2,
+                linear_space_per_col=2,
+                linear_space_per_row=2,
+                linear_vital_space=0,
+            )
+
+    def test_linear_extraction_rejects_reservoir_sweep_outside_matrix_before_mutation(self):
+        reservoir = make_droplet(
+            100,
+            (120, 120),
+            {(row, col) for row in range(4) for col in range(4)},
+            vital_space=0,
+        )
+        droplets = [reservoir]
+        plan = make_plan(droplets, active_ids=[100])
+        original_shape = set(reservoir.shape)
+        original_origin = reservoir.origin_corner
+
+        with self.assertRaisesRegex(ValueError, r"reservoir sweep.*matrix bounds"):
+            reservoir_extraction(
+                droplets,
+                MATRIX,
+                100,
+                "linear",
+                existing_plan=plan,
+                linear_direction=(0, 1),
+                linear_drop_shape=(1, 1),
+                linear_drops_number=5,
+                linear_space_per_col=2,
+                linear_space_per_row=2,
+                linear_vital_space=0,
+            )
+
+        self.assertEqual([droplet.id for droplet in droplets], [100])
+        self.assertEqual(reservoir.shape, original_shape)
+        self.assertEqual(reservoir.origin_corner, original_origin)
+
     def test_linear_extraction_allows_droplets_reached_later_by_sweep(self):
         reservoir_shape = {(row, col) for row in range(10) for col in range(12)}
         reservoir = make_droplet(100, (69, 6), reservoir_shape, 1)
