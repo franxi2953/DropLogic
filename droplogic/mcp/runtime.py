@@ -5483,11 +5483,11 @@ class DropLogicMCPRuntime:
     def plan_reservoir_extraction(
         self,
         reservoir_droplet_id: int,
-        split_mode: str = "linear",
+        split_mode: str = "1to2",
         steps: Optional[Iterable[int]] = None,
         split_size: Optional[Any] = None,
         new_droplet_id: Optional[int] = None,
-        halo_size: int = 0,
+        halo_size: int = 2,
         separation_steps: int = 3,
         linear_drops_number: Optional[int] = None,
         linear_offset: Optional[int] = None,
@@ -5529,6 +5529,26 @@ class DropLogicMCPRuntime:
             "remove_duplicate_frames": bool(remove_duplicate_frames),
             **kwargs,
         }
+        # Keep extracted products compact and routable.  A long one-dimensional
+        # strip is unstable during separation and hard to route safely; reject it
+        # before the planner mutates the logical plan.
+        if split_size is not None:
+            normalized_size = self._size_or_shape(split_size, "split_size")
+            if isinstance(normalized_size, tuple):
+                height, width = (abs(int(normalized_size[0])), abs(int(normalized_size[1])))
+            else:
+                coordinates = list(normalized_size)
+                if not coordinates:
+                    raise DropLogicMCPError("split_size must describe a non-empty compact footprint.")
+                rows = [int(item[0]) for item in coordinates]
+                cols = [int(item[1]) for item in coordinates]
+                height = max(rows) - min(rows) + 1
+                width = max(cols) - min(cols) + 1
+            if min(height, width) <= 0 or max(height, width) > 2 * min(height, width):
+                raise DropLogicMCPError(
+                    "split_size must use a compact footprint with aspect ratio at most 2:1; "
+                    "avoid long one-dimensional strips such as 1x5 or 1x7."
+                )
         return self._plan_advanced_drop_primitive(
             "reservoir_extraction",
             arguments,
