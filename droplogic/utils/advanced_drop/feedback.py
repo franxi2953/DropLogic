@@ -233,28 +233,13 @@ class DropletPositionValidator:
     def _should_apply_verify_voltage(
         self, droplet_ids: List[int], verify_voltage: Optional[bool]
     ) -> bool:
-        """Use VerifyVoltage only when requested or when shape needs it."""
+        """Use VerifyVoltage only when the caller explicitly requests it.
+
+        Shape irregularity can justify an agent escalation, but it must not
+        silently turn a fast checkpoint into a board-wide voltage transition.
+        """
         if verify_voltage is not None:
             return bool(verify_voltage)
-        droplets = self.droplets
-        get_droplet = getattr(droplets, "get_droplet", None)
-        for raw_id in droplet_ids:
-            droplet = get_droplet(raw_id) if callable(get_droplet) else next(
-                (item for item in (droplets or []) if getattr(item, "id", None) == raw_id),
-                None,
-            )
-            shape = getattr(droplet, "shape", None) if droplet is not None else None
-            if not shape:
-                return True
-            try:
-                cells = {(int(row), int(col)) for row, col in shape}
-                height = max(row for row, _ in cells) - min(row for row, _ in cells) + 1
-                width = max(col for _, col in cells) - min(col for _, col in cells) + 1
-                is_full_rectangle = len(cells) == height * width
-            except (TypeError, ValueError):
-                return True
-            if not (is_full_rectangle and height == width):
-                return True
         return False
 
     # The validator is intentionally bound to the parent advanced_drop plan; external plan-setting

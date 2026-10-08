@@ -768,13 +768,15 @@ class AdvancedDrop:
         plan.frame_count = len(plan.frames)
 
     def transport_checkpoint_schedule(
-        self, droplet_ids: Optional[List[int]] = None, checkpoint_distance: int = 10,
+        self, droplet_ids: Optional[List[int]] = None, checkpoint_distance: Optional[int] = None,
         include_initial: bool = True, include_final: bool = True, start_frame: int = 0,
+        include_stable: bool = False,
     ) -> Dict[str, Any]:
         """Read-only transport checkpoints; distances and frame numbers belong to self.plan."""
         return transport_checkpoint_schedule(
             self.plan, droplet_ids=droplet_ids, checkpoint_distance=checkpoint_distance,
             include_initial=include_initial, include_final=include_final, start_frame=start_frame,
+            include_stable=include_stable,
         )
 
     def recover_transport_checkpoint(self):
@@ -1147,6 +1149,14 @@ class AdvancedDrop:
             targets_reached=combined_targets_reached,
             event_id_per_frame=[],
             transport_checkpoints=copy.deepcopy(getattr(existing_plan, "transport_checkpoints", {})),
+            droplet_shapes={
+                int(did): list(shape)
+                for source in (
+                    getattr(existing_plan, "droplet_shapes", {}) or {},
+                    getattr(new_plan, "droplet_shapes", {}) or {},
+                )
+                for did, shape in source.items()
+            },
         )
 
         # ensure a shared counter lives on the plan

@@ -20,16 +20,23 @@ This shard owns the plan -> execute -> wait -> verify loop. Use `agent-guide/14-
 ## Long Transport Checkpoints
 
 - Never send a long transport of roughly `10` or more electrode steps as one
-  unobserved movement when losing the droplet would make recovery ambiguous.
-  Call `transport_checkpoint_schedule(checkpoint_distance=5-10)` first. It is
-  read-only and returns frame numbers, expected positions, and the droplet IDs
-  to verify.
+  unobserved movement for a droplet whose bounding box has `height == 1` or
+  `width == 1`. Call `transport_checkpoint_schedule()` first. It selects only
+  those narrow droplets by default, uses four travelled electrode steps between
+  checks, and returns frame numbers, expected positions, and IDs to verify.
+  Stable footprints with both dimensions greater than one are skipped unless
+  `include_stable=true` is explicitly requested.
 - Execute one returned checkpoint with
   `execute_segment_to_breakpoint(frame_number=...)`. After the segment stops,
   call `verify_droplets(frame_idx=..., droplet_ids=...)` before continuing to
   the next checkpoint. The executor is already at the last applied frame;
   never move a droplet back to its old origin just to verify it.
-- Verify all movers at the stopped checkpoint with one `verify_droplets` call. The tool takes three fresh images per droplet, 500 ms apart, at the same position. It reports `true` if any frame detects presence and `false` only if all three miss. Do not make three MCP calls or change voltage as a routine final retry. `null` is unknown/unverified, not missing.
+- Verify all selected movers at the stopped checkpoint with one
+  `verify_droplets(verify_voltage=false)` call. The tool takes three fresh images
+  per droplet, 500 ms apart, at the same position. It reports `true` if any
+  frame detects presence and `false` only if all three miss. Do not make three
+  MCP calls or change voltage as a routine retry. `null` is unknown/unverified,
+  not missing.
 - Before the first transport, verify the starting checkpoint once so recovery has a positively confirmed origin for each small droplet.
 - For eligible `1x1`, `1xN`, or `Nx1` droplets with `false`, call `recover_transport_checkpoint()` once. It selects every failed droplet from that batch, trims only unexecuted frames, keeps passed droplets at their current confirmed sites, and appends one recovery hold frame at each failed droplet's own earlier verified position. Do not trim/correct each droplet manually.
 - Execute only the returned `frame_number`, then call `verify_droplets(droplet_ids=<recovered_ids>)` once. Recovery is a hypothesis that must be checked: it sets recovered droplets to `null`, does not prove the liquid returned, and never rewinds executed history. If recovered, set nearer cardinal targets and replan, using returned `destination_positions` to preserve the remaining objective.

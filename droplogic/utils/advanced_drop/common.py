@@ -511,6 +511,10 @@ class DropletPlan:
     event_id_per_frame: List[Optional[int]] = field(default_factory=list)  # Tags each frame with an event ID (or None)
     transport_checkpoints: Dict[str, Any] = field(default_factory=dict)  # Persisted verification/recovery boundaries.
     transport_warnings: List[Dict[str, Any]] = field(default_factory=list)  # Advisory for the latest move only.
+    # Relative footprints captured when a movement plan is generated. This
+    # lets transport checkpoint policy classify one-cell-wide droplets even
+    # after the plan has been restored from a runtime checkpoint.
+    droplet_shapes: Dict[int, List[Tuple[int, int]]] = field(default_factory=dict)
 
 def init_event_tracking(plan: DropletPlan) -> None:
     """Pad event_id_per_frame to match the number of frames."""

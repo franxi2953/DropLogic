@@ -8772,10 +8772,11 @@ class DropLogicMCPRuntime:
     def transport_checkpoint_schedule(
         self,
         droplet_ids: Optional[List[int]] = None,
-        checkpoint_distance: int = 10,
+        checkpoint_distance: Optional[int] = None,
         include_initial: bool = True,
         include_final: bool = True,
         start_frame: Optional[int] = None,
+        include_stable: bool = False,
     ) -> Dict[str, Any]:
         """Build a read-only schedule for the unexecuted transport tail.
 
@@ -8802,6 +8803,7 @@ class DropLogicMCPRuntime:
                 include_initial=include_initial,
                 include_final=include_final,
                 start_frame=int(start_frame),
+                include_stable=include_stable,
             )
         except ValueError as exc:
             raise DropLogicMCPError(str(exc)) from exc

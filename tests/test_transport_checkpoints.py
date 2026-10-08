@@ -21,6 +21,41 @@ def plan_for(trajectories, active=None):
     )
 
 
+def shaped_plan(shapes):
+    plan = plan_for({did: [(row, col) for col in range(9)] for did, (row, col) in shapes.items()})
+    plan.droplet_shapes = {
+        did: ([(0, 0)] if dims == (1, 1) else
+              [(0, col) for col in range(dims[1])] if dims[0] == 1 else
+              [(row, 0) for row in range(dims[0])] if dims[1] == 1 else
+              [(row, col) for row in range(dims[0]) for col in range(dims[1])])
+        for did, dims in shapes.items()
+    }
+    return plan
+
+
+def test_default_schedule_selects_narrow_and_skips_stable():
+    plan = shaped_plan({1: (1, 1), 2: (1, 3), 3: (2, 2)})
+    result = transport_checkpoint_schedule(plan)
+    assert result['droplet_ids'] == [1, 2]
+    assert result['skipped_stable_droplet_ids'] == [3]
+    assert result['checkpoint_distance'] == 4
+    assert result['checkpoint_distance_source'] == 'narrow_default'
+
+
+def test_explicit_stable_schedule_includes_all_shapes():
+    plan = shaped_plan({1: (1, 2), 2: (3, 3)})
+    result = transport_checkpoint_schedule(plan, include_stable=True, checkpoint_distance=7)
+    assert result['droplet_ids'] == [1, 2]
+    assert result['skipped_stable_droplet_ids'] == []
+    assert result['checkpoint_distance'] == 7
+
+
+def test_missing_explicit_id_is_rejected_before_shape_filtering():
+    plan = shaped_plan({1: (2, 2)})
+    with pytest.raises(ValueError, match='No trajectory'):
+        transport_checkpoint_schedule(plan, droplet_ids=[99])
+
+
 def runtime_for(plan, cursor=0):
     runtime = object.__new__(DropLogicMCPRuntime)
     advanced = object.__new__(AdvancedDrop)
@@ -82,7 +117,7 @@ def test_mcp_delegates_and_defaults_to_remaining_plan():
     runtime = runtime_for(plan_for({7: [(1, col) for col in range(31)]}), cursor=16)
     result = runtime.transport_checkpoint_schedule(droplet_ids=[7])
     assert result['start_frame'] == 15
-    assert [item['frame_number'] for item in result['checkpoints']] == [15, 25, 30]
+    assert [item['frame_number'] for item in result['checkpoints']] == [15, 19, 23, 27, 30]
     assert result['distance_travelled'] == {'7': 15}
     assert runtime.transport_checkpoint_schedule(start_frame=0)['distance_travelled'] == {'7': 30}
     with pytest.raises(DropLogicMCPError, match='No trajectory'):
@@ -101,8 +136,8 @@ def test_detour_warns_even_when_destination_is_near():
     plan = plan_for({4: path})
     warnings = transport_warnings(plan)
     assert warnings[0]['droplets'] == [{'droplet_id': 4, 'distance': 18}]
-    assert warnings[0]['recommended_arguments'] == {'droplet_ids': [4], 'checkpoint_distance': 10}
-    assert transport_warnings(plan_for({4: [(2, col) for col in range(11)]})) == []
+    assert warnings[0]['recommended_arguments'] == {'droplet_ids': [4], 'checkpoint_distance': 4}
+    assert transport_warnings(plan_for({4: [(2, col) for col in range(5)]})) == []
 
 
 def test_core_move_and_advanced_move_keep_plan_contract_and_warn_only_new_segment():

@@ -1586,13 +1586,18 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
     @mcp.tool()
     def transport_checkpoint_schedule(
         droplet_ids: Optional[List[int]] = None,
-        checkpoint_distance: int = 10,
+        checkpoint_distance: Optional[int] = None,
         include_initial: bool = True,
         include_final: bool = True,
+        include_stable: bool = False,
     ) -> Dict[str, Any]:
         """Return safe verification checkpoints for long droplet transports.
 
-        This is read-only. Execute each returned frame with
+        By default only one-electrode-wide droplets (height == 1 or width == 1)
+        are selected, using four electrode steps between checks. Stable
+        multi-electrode footprints are reported as skipped; pass
+        ``include_stable=true`` for an explicit slower inspection. This is
+        read-only. Execute each returned frame with
         execute_segment_to_breakpoint, then verify the listed droplet IDs before
         planning or executing the next segment.
         """
@@ -1602,6 +1607,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             checkpoint_distance=checkpoint_distance,
             include_initial=include_initial,
             include_final=include_final,
+            include_stable=include_stable,
         )
 
     @mcp.tool()

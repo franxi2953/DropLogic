@@ -18,8 +18,8 @@ Target and batch discipline:
 Collisions and staged routing:
 - A long route for a droplet with a one-electrode-wide dimension is unsafe by
   default. `plan_move` rejects it before accepting the plan; use short
-  horizontal/vertical segments with `transport_checkpoint_schedule`, execute,
-  and verify before continuing. Only an intentional operator-approved
+  horizontal/vertical segments with `transport_checkpoint_schedule()` (four
+  steps by default), execute, and verify before continuing. Only an intentional operator-approved
   `force_long_move=true` may override that rejection, and the affected droplet
   still needs checkpoints. This rule is per droplet, not a blanket rejection
   of unrelated droplets in the same batch.
@@ -40,4 +40,8 @@ Batch checkpoint recovery (including mixed verification results):
 - Immediately use `recover_transport_checkpoint()` for failed eligible `1x1`, `1xN`, or `Nx1` droplets. AdvancedDrop handles the batch deterministically: it discards only unexecuted tail frames, preserves passing droplets, checks footprint/vital-space/bounds, and appends a single frame activating each failed droplet's last positively verified checkpoint. No per-ID trim/correction loop is needed.
 - Execute the returned recovery `frame_number`, then verify `recovered_ids` once. Recovered positions are not confirmed until that check passes; they remain `null`. A last verified region is a recovery/search reference, not proof of present liquid. Never report the recovery activation as a completed reverse transport.
 - After successful recovery, route shorter cardinal legs from those confirmed sites. Use `destination_positions` returned by recovery to retain final objectives. Hold passing droplets at their confirmed sites while recovering others. If a recovered droplet is still not found, inspect the saved image, search the short interval, and correct only an observed position. Follow the autonomous recovery policy when the operator requested no disturbance.
+- If a narrow droplet fails again, treat it as an alarm: attempt a safe parking or
+  quarantine move for that droplet alone. If no safe parking move can be planned,
+  leave it at its last confirmed physical position, keep it unvalidated (`null`),
+  and report the blocker. Never delete or recreate liquid to hide the failure.
 - For an important ambiguous irregular footprint (for example `1x3`, `1x4`, `1x5`, `3x1` or `5x1`) or a regular footprint near `6-9` electrodes, inspect the saved frames before treating a detector miss as absence. A deliberate `verify_voltage=true` check may help an irregular shape; it is not an automatic fourth check. Do not automate absence decisions for reservoirs or footprints above nine electrodes.

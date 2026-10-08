@@ -424,15 +424,37 @@ class SIPPPlanner:
 # ---------- external API ----------
 
 DEFAULT_TRANSPORT_CHECKPOINT_DISTANCE = 10
+NARROW_TRANSPORT_CHECKPOINT_DISTANCE = 4
+
+
+def _footprint_dimensions(shape):
+    """Return (height, width) for a relative droplet footprint."""
+    try:
+        cells = {(int(row), int(col)) for row, col in (shape or [])}
+    except (TypeError, ValueError):
+        return None
+    if not cells:
+        return None
+    return (
+        max(row for row, _ in cells) - min(row for row, _ in cells) + 1,
+        max(col for _, col in cells) - min(col for _, col in cells) + 1,
+    )
+
+
+def _is_narrow_footprint(shape):
+    """A one-cell dimension is vulnerable in the corresponding move axis."""
+    dimensions = _footprint_dimensions(shape)
+    return bool(dimensions and min(dimensions) == 1)
 
 
 def transport_checkpoint_schedule(
     plan: DropletPlan,
     droplet_ids: Optional[List[int]] = None,
-    checkpoint_distance: int = DEFAULT_TRANSPORT_CHECKPOINT_DISTANCE,
+    checkpoint_distance: Optional[int] = None,
     include_initial: bool = True,
     include_final: bool = True,
     start_frame: int = 0,
+    include_stable: bool = False,
 ) -> Dict:
     """Recommend global verification stops using actual Manhattan electrode travel.
 
@@ -450,9 +472,6 @@ def transport_checkpoint_schedule(
             raise ValueError(f"{label} must be an integer.")
         return parsed
 
-    distance = integer(checkpoint_distance, "checkpoint_distance")
-    if distance < 1:
-        raise ValueError("checkpoint_distance must be at least 1 electrode step.")
     frame_count = len(plan.frames)
     if not frame_count:
         raise ValueError("The current plan has no frames for transport checkpoints.")
@@ -460,10 +479,50 @@ def transport_checkpoint_schedule(
     if not 0 <= start < frame_count:
         raise ValueError("start_frame must index an existing plan frame.")
     trajectories = {int(key): value for key, value in plan.droplet_trajectories.items()}
-    selected = sorted(trajectories) if droplet_ids is None else sorted({integer(value, "droplet_ids") for value in droplet_ids})
-    missing = [value for value in selected if value not in trajectories or (trajectories[value] is None or not len(trajectories[value]))]
+    requested = sorted(trajectories) if droplet_ids is None else sorted({integer(value, "droplet_ids") for value in droplet_ids})
+    missing = [value for value in requested if value not in trajectories or (trajectories[value] is None or not len(trajectories[value]))]
     if missing:
         raise ValueError(f"No trajectory is available for droplet IDs: {missing}.")
+    shapes = getattr(plan, "droplet_shapes", {}) or {}
+    # Older persisted plans may not have footprint metadata. Treat those
+    # entries conservatively as checkpoint-eligible rather than silently
+    # allowing an unobserved transport.
+    narrow_ids = {
+        did for did in requested
+        if did not in shapes or _is_narrow_footprint(shapes.get(did))
+    }
+    stable_ids = set(requested) - narrow_ids
+    selected = sorted(requested if include_stable else narrow_ids)
+    skipped_stable = sorted(stable_ids) if not include_stable else []
+    if checkpoint_distance is None:
+        # Stable-only inspection is deliberately slower. Mixed schedules keep
+        # the narrow cadence so a vulnerable droplet is never diluted by the
+        # presence of a stable one.
+        distance = (
+            DEFAULT_TRANSPORT_CHECKPOINT_DISTANCE
+            if include_stable and not narrow_ids
+            else NARROW_TRANSPORT_CHECKPOINT_DISTANCE
+        )
+        distance_source = "stable_default" if distance == DEFAULT_TRANSPORT_CHECKPOINT_DISTANCE else "narrow_default"
+    else:
+        distance = integer(checkpoint_distance, "checkpoint_distance")
+        distance_source = "explicit"
+    if distance < 1:
+        raise ValueError("checkpoint_distance must be at least 1 electrode step.")
+    if not selected:
+        return {
+            "ok": True, "frame_count": frame_count, "start_frame": start,
+            "droplet_ids": [], "requested_droplet_ids": requested,
+            "skipped_stable_droplet_ids": skipped_stable,
+            "checkpoint_distance": distance,
+            "checkpoint_distance_source": distance_source,
+            "destination_positions": {}, "distance_travelled": {},
+            "max_step_distance": {}, "checkpoint_count": 0, "checkpoints": [],
+            "next": (
+                "No one-cell-wide droplets were selected. Stable footprints are not checked "
+                "by default; call again with include_stable=true for an explicit inspection."
+            ),
+        }
     if not selected:
         raise ValueError("No droplet trajectories are available for transport checkpoints.")
     active_frames = getattr(plan, "active_droplets_per_frame", None) or []
@@ -527,7 +586,9 @@ def transport_checkpoint_schedule(
     } for frame, entry in sorted(checkpoints.items())]
     return {
         "ok": True, "frame_count": frame_count, "start_frame": start,
-        "droplet_ids": selected, "checkpoint_distance": distance,
+        "droplet_ids": selected, "requested_droplet_ids": requested,
+        "skipped_stable_droplet_ids": skipped_stable,
+        "checkpoint_distance": distance, "checkpoint_distance_source": distance_source,
         "destination_positions": destinations, "distance_travelled": totals,
         "max_step_distance": max_steps,
         "checkpoint_count": len(result), "checkpoints": result,
@@ -538,6 +599,8 @@ def transport_checkpoint_schedule(
             "is missing, stop, visually locate it and recover only that droplet while holding "
             "the others; do not rewind the global plan. Refresh this schedule after replanning. "
             "Verify an already-applied initial frame without replaying it. "
+            "Use verify_droplets(verify_voltage=false) for this fast transport check. If a "
+            "narrow droplet is absent, recover or quarantine only that droplet before continuing. "
             "Transitions larger than checkpoint_distance cannot be subdivided by a breakpoint; "
             "replan them into cardinal unit steps."
         ),
@@ -551,21 +614,22 @@ def transport_warnings(plan: DropletPlan) -> List[Dict]:
     schedule = transport_checkpoint_schedule(plan, include_initial=False, include_final=False)
     long_moves = [{"droplet_id": int(key), "distance": distance}
                   for key, distance in schedule["distance_travelled"].items()
-                  if distance > DEFAULT_TRANSPORT_CHECKPOINT_DISTANCE]
+                  if distance > NARROW_TRANSPORT_CHECKPOINT_DISTANCE]
     if not long_moves:
         return []
     return [{
         "code": "long_transport", "severity": "warning",
         "droplets": long_moves,
-        "recommended_checkpoint_distance": DEFAULT_TRANSPORT_CHECKPOINT_DISTANCE,
+        "recommended_checkpoint_distance": NARROW_TRANSPORT_CHECKPOINT_DISTANCE,
         "recommended_tool": "transport_checkpoint_schedule",
         "recommended_arguments": {
             "droplet_ids": [item["droplet_id"] for item in long_moves],
-            "checkpoint_distance": DEFAULT_TRANSPORT_CHECKPOINT_DISTANCE,
+            "checkpoint_distance": NARROW_TRANSPORT_CHECKPOINT_DISTANCE,
         },
         "message": (
-            "Long transport: verify after at most 10 travelled electrode steps, or 5 for "
-            "fragile one-electrode droplets or previously failing routes. Get exact global "
+            "Long narrow transport: verify after at most 4 travelled electrode steps. Stable "
+            "multi-electrode footprints are omitted by default; explicitly request them only "
+            "when inspection is needed. Get exact global "
             "stop frames with transport_checkpoint_schedule before execution. Checkpoints "
             "are advisory and must be executed/verified explicitly; they are not automatic recovery."
         ),
@@ -914,6 +978,7 @@ def move(
         conflicts_resolved=[],
         targets_reached=targets_reached,
         event_id_per_frame=[],
+        droplet_shapes={int(d.id): [tuple(cell) for cell in sorted(d.shape)] for d in droplets},
     )
     if add_events:
         event_id = next_event_id(new_plan)
