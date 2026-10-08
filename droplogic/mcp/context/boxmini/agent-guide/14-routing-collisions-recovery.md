@@ -13,19 +13,12 @@ Target and batch discipline:
 - Treat `pending_targets_not_in_request` as evidence that an older target will still move. Resolve it before planning.
 - After planning or execution, `targets_reached` is authoritative only for the ids it lists. Do not credit unreported droplets with reaching their targets.
 - Minimize total motion and unnecessary direction changes. For footprints larger than `3 x 3`, prefer movement perpendicular to the wider leading edge: move a wider-than-tall footprint vertically and a taller-than-wide footprint horizontally when routing constraints allow. Avoid diagonal-like alternation and repeated turns.
-- Keep routes away from exact cartridge borders whenever possible. Edge-near final positions may be necessary, but approach them through open intermediate targets with margin beyond footprint and vital space.
 
 Collisions and staged routing:
-- A long route for a droplet with a one-electrode-wide dimension is unsafe by
-  default. `plan_move` rejects it before accepting the plan; use short
-  horizontal/vertical segments with `transport_checkpoint_schedule()` (four
-  steps by default), execute, and verify before continuing. Only an intentional operator-approved
-  `force_long_move=true` may override that rejection, and the affected droplet
-  still needs checkpoints. This rule is per droplet, not a blanket rejection
-  of unrelated droplets in the same batch.
+- `plan_move` rejects long routes per narrow droplet (`height == 1` or `width == 1`). Follow shard 06: short cardinal segments, `transport_checkpoint_schedule()` (four steps by default), execute, then verify. Only an operator-approved `force_long_move=true` overrides the gate; checkpoints still apply.
 - SIPP reserves every active droplet's current/initial footprint. It cannot assume one droplet may enter another active start footprint merely because that blocker will leave later in the same call.
 - For swaps, crossings, reordering, or a target/vital space overlapping another current footprint, first move blockers to an intermediate parking position, execute and inspect that segment, then route to final targets in later batches.
-- For visual crossing tests, create staging lanes or parking space before crossing near the center. A correct crossing may require multiple executed segments.
+- Crossing tests need staging lanes/parking before the center and may require multiple executed segments.
 - Preserve liquid-bearing blockers. Move them; do not delete them merely to create routing or mixing space. Logical deletion does not remove the physical liquid.
 
 Recovery:
@@ -36,7 +29,7 @@ Recovery:
 - Completion evidence must contain `targets_reached` for every final product batch. A successful plan without execution is not completion.
 
 Batch checkpoint recovery (including mixed verification results):
-- A global checkpoint pauses all moving droplets together. Verify all moving small droplets in one `verify_droplets` call; its three checks are internal. `true` means found, `false` means three misses, `null` means unchecked or invalidated and is not evidence of absence.
+- A global checkpoint pauses all moving droplets together. Verify all moving small droplets in one `verify_droplets` call; its three checks are internal (see shard 10). `true` means found, `false` means three misses, and `null` means unchecked or invalidated, not absence.
 - Immediately use `recover_transport_checkpoint()` for failed eligible `1x1`, `1xN`, or `Nx1` droplets. AdvancedDrop handles the batch deterministically: it discards only unexecuted tail frames, preserves passing droplets, checks footprint/vital-space/bounds, and appends a single frame activating each failed droplet's last positively verified checkpoint. No per-ID trim/correction loop is needed.
 - Execute the returned recovery `frame_number`, then verify `recovered_ids` once. Recovered positions are not confirmed until that check passes; they remain `null`. A last verified region is a recovery/search reference, not proof of present liquid. Never report the recovery activation as a completed reverse transport.
 - After successful recovery, route shorter cardinal legs from those confirmed sites. Use `destination_positions` returned by recovery to retain final objectives. Hold passing droplets at their confirmed sites while recovering others. If a recovered droplet is still not found, inspect the saved image, search the short interval, and correct only an observed position. Follow the autonomous recovery policy when the operator requested no disturbance.
@@ -44,4 +37,4 @@ Batch checkpoint recovery (including mixed verification results):
   quarantine move for that droplet alone. If no safe parking move can be planned,
   leave it at its last confirmed physical position, keep it unvalidated (`null`),
   and report the blocker. Never delete or recreate liquid to hide the failure.
-- For an important ambiguous irregular footprint (for example `1x3`, `1x4`, `1x5`, `3x1` or `5x1`) or a regular footprint near `6-9` electrodes, inspect the saved frames before treating a detector miss as absence. A deliberate `verify_voltage=true` check may help an irregular shape; it is not an automatic fourth check. Do not automate absence decisions for reservoirs or footprints above nine electrodes.
+- For an important ambiguous irregular footprint (for example `1x3`, `1x4`, `1x5`, `3x1` or `5x1`) or a regular footprint near `6-9` electrodes, follow shard 10 and inspect saved frames before treating a detector miss as absence. Do not automate absence decisions for reservoirs or footprints above nine electrodes.
