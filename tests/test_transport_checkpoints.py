@@ -56,6 +56,15 @@ def test_missing_explicit_id_is_rejected_before_shape_filtering():
         transport_checkpoint_schedule(plan, droplet_ids=[99])
 
 
+def test_restoring_a_plan_discards_stale_transport_warning_text():
+    runtime = object.__new__(DropLogicMCPRuntime)
+    advanced = SimpleNamespace(plan=None, droplets=[])
+    plan = plan_for({1: [(1, col) for col in range(3)]})
+    plan.transport_warnings = [{"recommended_checkpoint_distance": 10}]
+    runtime._restore_advanced_drop_planning_snapshot(advanced, plan, None)
+    assert advanced.plan.transport_warnings == []
+
+
 def runtime_for(plan, cursor=0):
     runtime = object.__new__(DropLogicMCPRuntime)
     advanced = object.__new__(AdvancedDrop)

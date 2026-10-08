@@ -33,6 +33,8 @@ def _redirect_prints_to_stderr() -> None:
 _redirect_prints_to_stderr()
 
 from .runtime import DropLogicMCPRuntime
+from .tool_results import capture_result_for_agent, image_result_for_mcp
+from .tool_exposure import EXPOSURE_META_KEY, tool_exposure
 
 
 @contextlib.contextmanager
@@ -324,7 +326,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         return _runtime_call(runtime.status, detail=detail)
 
     @mcp.tool()
-    def health_check(detail: str = "full") -> Dict[str, Any]:
+    def health_check(detail: str = "guard") -> Dict[str, Any]:
         """Return MCP runtime, worker, executor and module health information."""
         return _runtime_call(runtime.health_check, detail=detail)
 
@@ -437,7 +439,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
     @mcp.tool()
     def execution_scene(
         max_path_points: int = 64,
-        include_paths: bool = True,
+        include_paths: bool = False,
         include_droplet_cells: bool = False,
         max_droplet_cells: int = 0,
     ) -> Dict[str, Any]:
@@ -510,18 +512,18 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         visualizer: str = "matrix",
         frame_source: str = "snapshot",
         image_format: str = "png",
-        include_base64: bool = True,
+        include_base64: bool = False,
         output_path: Optional[str] = None,
         max_width: Optional[int] = None,
         max_height: Optional[int] = None,
         image_quality: Optional[int] = None,
-    ) -> Dict[str, Any]:
-        """Return a matrix or streamer frame as base64 and/or a saved image path.
+    ) -> Any:
+        """Return a matrix or streamer frame through the MCP image channel and a saved path.
 
         Relative output_path values are saved under the managed DropLogic capture
         directory, not the current working directory.
         """
-        return _runtime_call(
+        return image_result_for_mcp(_runtime_call(
             runtime.visualizer_frame,
             visualizer=visualizer,
             frame_source=frame_source,
@@ -531,7 +533,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             max_width=max_width,
             max_height=max_height,
             image_quality=image_quality,
-        )
+        ))
 
     @mcp.tool()
     def visualizer_status() -> Dict[str, Any]:
@@ -678,15 +680,18 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         image_format: str = "png",
         wait_before_check: float = 0.5,
         wait_after_check: float = 0.5,
-    ) -> Dict[str, Any]:
+        include_images: bool = False,
+    ) -> Any:
         """Move to droplets and save verified fresh microscope images.
 
         Channel strings like FAM resolve current saved imaging presets. Capture
         starts only after stage arrival and settling are confirmed, then waits
         for a complete post-preset exposure. If output_dir is omitted or
         relative, images are saved under the managed DropLogic capture directory.
+        Returns image paths and a metadata manifest. Set include_images=true only
+        when visual inspection is needed now; images then use MCP image blocks.
         """
-        return _runtime_call(
+        result = capture_result_for_agent(_runtime_call(
             runtime.capture_droplet_images,
             droplet_ids=droplet_ids,
             channels=channels,
@@ -699,7 +704,12 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             image_format=image_format,
             wait_before_check=wait_before_check,
             wait_after_check=wait_after_check,
-        )
+        ))
+        if include_images:
+            paths = [capture["path"] for droplet in result.get("captures", [])
+                     for capture in droplet.get("captures", []) if capture.get("path")]
+            return image_result_for_mcp(result, paths=paths)
+        return result
 
     @mcp.tool()
     def temperature_hold(
@@ -873,20 +883,6 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             description=description,
             parent=parent,
             parent_ids=parent_ids,
-        )
-
-    @mcp.tool()
-    def update_droplet_metadata(
-        droplet_id: int,
-        name: Optional[str] = None,
-        description: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """Set a short indicative name and one-sentence description after creation."""
-        return _runtime_call(
-            runtime.update_droplet_metadata,
-            droplet_id=droplet_id,
-            name=name,
-            description=description,
         )
 
     @mcp.tool()
@@ -1246,21 +1242,23 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         fluo_light: int = 99,
         brightfield_exposure: int = 3600,
         brightfield_light: int = 30,
-    ) -> Dict[str, Any]:
+    ) -> Any:
         """Detect and count candidate biopolymer condensates with a YOLO model.
 
         The model analyzes microscope FAM fluorescence images, where labeled
         condensates appear bright/white against a dark/black background. It is
         intended for fluorescent biopolymer condensates such as RNA or DNA, not
-        for identifying their chemical composition. Results contain one entry
-        per detected object; count those entries per droplet or across the image.
+        for identifying their chemical composition. detection_count and
+        detection_counts report exact totals. result is a sample of at most 64
+        detections; detections_path contains the complete JSON measurement.
+        Annotated images travel as MCP image blocks, never as text/pixel arrays.
         With crop_droplet=True, a separate Brightfield image locates droplets
         for cropping; condensate inference still uses the FAM image. Use current
         imaging presets for exposure and light settings. debug=True generates
         mock detections and is not a measurement. Relative save/debug paths are
         saved under the managed DropLogic capture directory.
         """
-        return _runtime_call(
+        result = _runtime_call(
             runtime.detect_condensates,
             crop_droplet=crop_droplet,
             crop_padding=crop_padding,
@@ -1276,6 +1274,8 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             brightfield_exposure=brightfield_exposure,
             brightfield_light=brightfield_light,
         )
+
+        return image_result_for_mcp(result) if result.get("save_image_path") else result
 
     if getattr(runtime, "allow_unsafe_tools", False):
         @mcp.tool()
@@ -1314,13 +1314,13 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         wait_if_busy: bool = False,
         timeout_seconds: float = 30.0,
         poll_interval: float = 0.1,
-    ) -> Dict[str, Any]:
+    ) -> Any:
         """Low-level hardware module call. Prefer dedicated MCP tools for planning, execution, imaging, state, and temperature.
 
         For camera/microscope capture_image, relative save paths are resolved
         under the managed DropLogic capture directory.
         """
-        return _runtime_call(
+        result = _runtime_call(
             runtime.module_call,
             module,
             method,
@@ -1330,10 +1330,12 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             poll_interval=poll_interval,
         )
 
+        return image_result_for_mcp(result) if result.get("path") and method == "capture_image" else result
+
     @mcp.tool()
-    def plan_summary() -> Dict[str, Any]:
-        """Return the current plan summary for explicit inspection or debugging. Planning tools already embed this summary; do not call this redundantly after a clear planning result."""
-        return _runtime_call(runtime.plan_summary)
+    def plan_summary(detail: str = "compact") -> Dict[str, Any]:
+        """Inspect current plan counts, recent events and safety warnings. Use detail='full' explicitly to recover every event, conflict and trajectory endpoint; planning mutation results already report success and targets."""
+        return _runtime_call(runtime.plan_inspection, detail=detail)
 
     @mcp.tool()
     def save_protocol(output_path: str) -> Dict[str, Any]:
@@ -1671,6 +1673,10 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         """Merged agent context file list as JSON."""
         return json.dumps(_runtime_call(runtime.list_context_files), indent=2)
 
+    manager = getattr(mcp, "_tool_manager", None)
+    for tool in manager.list_tools() if manager is not None else []:
+        if hasattr(tool, "meta"):
+            tool.meta = {**(tool.meta or {}), EXPOSURE_META_KEY: tool_exposure(tool.name)}
     return mcp
 
 

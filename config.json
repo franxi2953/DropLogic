@@ -99,15 +99,45 @@
     "presets": {
         "electrode_matrix": {
             "RunVoltage": {
-                "values": [60, 55, 0, 0, 55, 55, 55, 55, 55],
+                "values": [
+                    60,
+                    55,
+                    0,
+                    0,
+                    55,
+                    55,
+                    55,
+                    55,
+                    55
+                ],
                 "notes": "Normal matrix operation and restoration after verification."
             },
             "StillVoltage": {
-                "values": [40, 40, 0, 0, 0, 0, 0, 0, 0],
+                "values": [
+                    40,
+                    40,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                ],
                 "notes": "Whole-board holding profile for long stationary incubations; restore RunVoltage before droplet movement."
             },
             "VerifyVoltage": {
-                "values": [20, 20, 0, 0, 0, 0, 0, 0, 0],
+                "values": [
+                    20,
+                    20,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                ],
                 "notes": "Brief whole-board profile used while verify_droplets captures stationary images; restore the prior profile afterwards."
             }
         },
@@ -125,12 +155,12 @@
                 "channel": "Brightfield",
                 "microscope_settings": {
                     "auto_exposure": false,
-                    "exposure_time": 12000,
+                    "exposure_time": 100000,
                     "gain": 0
                 },
                 "light_settings": {
                     "light_on": true,
-                    "coaxial_intensity": 30,
+                    "coaxial_intensity": 6,
                     "ring_intensity": 0
                 },
                 "notes": "Microscope Brightfield inspection preset."
@@ -199,22 +229,22 @@
             }
         },
         "chip_origin": {
-            "X": 61345,
-            "Y": 8540,
-            "Z": 9957
+            "X": 61423,
+            "Y": 8534,
+            "Z": 10187
         },
         "electrode_mapping": {
             "offset_x": 0,
             "offset_y": 0,
             "inter_row": [
-                -250.1811023622047,
-                -0.2440944881889764,
-                -4.850393700787402
+                -250.59055118110237,
+                -0.2204724409448819,
+                -5.141732283464567
             ],
             "inter_column": [
-                1.763779527559055,
-                -49.94488188976378,
-                6.4015748031496065
+                2.0078740157480315,
+                -49.95275590551181,
+                6.700787401574803
             ]
         },
         "backlash_steps": {

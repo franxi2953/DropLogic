@@ -1704,9 +1704,11 @@ class AdvancedDrop:
         # Replace internal droplet list with the updated one (preserve type).
         self.droplets.clear()
         self.droplets.extend(updated_droplets)
-        source_ids = [int(item) for item in droplet_ids]
-        if isinstance(target, int) and int(target) not in source_ids:
-            source_ids.append(int(target))
+        # When merging into an existing target, that target is the product,
+        # not one of its own ancestors.  The previous code appended it to
+        # source_ids and persisted invalid lineages such as [17, 5] on
+        # droplet 5, making the next runtime restoration fail.
+        source_ids = [int(item) for item in droplet_ids if int(item) != int(merged_id)]
         merged_droplet = self.droplets.get_droplet(int(merged_id))
         if merged_droplet is not None:
             merged_droplet.parent = source_ids[0] if source_ids else None
