@@ -1115,6 +1115,12 @@ class DropLogicMCPRuntime:
         advanced.droplets.extend(droplets)
         if plan is not None:
             advanced.plan = plan
+            # Transport warnings are advisory output from the planning policy
+            # in force when the snapshot was written. Do not expose stale
+            # cadence text after loading a checkpoint; a fresh schedule call
+            # computes the current policy from the restored trajectories.
+            if hasattr(advanced.plan, "transport_warnings"):
+                advanced.plan.transport_warnings = []
         executor.current_plan = plan
         executor.state.is_executing = False
         for key, value in state_data.items():
