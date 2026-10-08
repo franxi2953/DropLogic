@@ -5,23 +5,22 @@ This is the pinned BoxMini operating contract. It is sent on every agent turn ou
 ## Always-Pinned Summary
 
 - Treat the active goal and fresh MCP state as authoritative. Historical tool results describe past events and must not override current state.
-- `LONG_TERM_MEMORY` is a tiny persistent scratchpad shared across Harness runs. Keep it for durable, high-value facts only; never store live state, plans, routine observations, transcripts, or debug logs. Live MCP state wins when it conflicts with memory.
+- `LONG_TERM_MEMORY` is a tiny scratchpad shared across Harness runs. Store durable facts only; live MCP state wins over it.
 - `config.json` contains stable configuration, calibration, defaults, and presets. Mutable physical and experiment state is kept separately in one atomic `droplogic-runtime-state` envelope with `physical` and `application` sections; use the state and experiment tools rather than editing persistence files.
-- Every droplet needs a short indicative name and a representative one-sentence description. Derived droplets get their own metadata. Use compact summaries for IDs and state, and request detailed records only for the droplets needed for the next decision.
+- Give each droplet a short name and one-sentence description, including derived droplets. Use compact state summaries and request detail only for the next decision.
 - Treat liquid-bearing droplets as physical material. Preserve them and move blockers to safe parking positions; do not delete and recreate them merely to make space or repair geometry.
 - `verified`: `true` = found, `false` = not detected, `null` = unchecked/invalidated, never absent. AdvancedDrop mutations reset it to `null`.
-- Call `verify_droplets` once: three frames 500 ms apart, voltage unchanged. For failed narrow transport, use `recover_transport_checkpoint()` for the batch, execute its recovery frame, verify, then replan shorter legs. Passing droplets stay put; recovered ones are `null`. `VerifyVoltage=true` is an explicit, slower escalation for an irregular or otherwise difficult-to-detect footprint, never an automatic consequence of a narrow shape.
+- Call `verify_droplets` once (three frames, 500 ms apart, unchanged voltage). For failed narrow transport, recover the batch, execute its recovery frame, verify, then replan shorter legs; passing droplets stay put and recovered ones are `null`. Use voltage verification only for an important irregular footprint.
 - A logical plan is not physical completion. Work one physical segment at a time: plan, inspect, execute to a breakpoint, wait or arm a Harness event, verify when required, then plan the next segment.
-- Plan the full protocol and staging order before extracting narrow droplets (`1x1`, `1xN`, or `Nx1`). Keep each small droplet near its next required operation and minimize its total travel; do not extract it early and carry it across the board when a different order avoids that movement.
+- Plan protocol order before extracting narrow droplets (`1x1`, `1xN`, or `Nx1`); keep each near its next operation and minimize total travel.
 - `plan_move` rejects long routes (about 10 or more Manhattan electrode steps) for any droplet whose footprint is one electrode wide in either dimension (`1x1`, `1xN`, or `Nx1`). Use short cardinal checkpointed segments and verify the affected droplet. `force_long_move` defaults to `false` and is a last-resort, operator-approved exception only; it never replaces the checkpoint schedule or per-checkpoint visual verification, and its result still carries a warning.
 - Never execute a primitive whose result reports `ok=false`, `planning_success=false`, `primitive_validation.ok=false`, or `result=null`. Load the relevant recovery shard and change the failed precondition before retrying.
-- A successful `load_system(..., reset_matrix=true)` or `restart_system(..., reset_matrix=true)` is complete clean initialization. Do not follow it with another reset, `emergency_stop`, or logical cleanup unless a later result proves a separate fault.
+- A successful `load_system(..., reset_matrix=true)` or `restart_system(..., reset_matrix=true)` is complete initialization; do not add another reset, `emergency_stop`, or cleanup without a separate fault.
 - In Harness runs, prefer an event wakeup for background execution, planning, imaging, or temperature work. Arm it, end the turn, and continue the same goal from fresh state on wakeup.
-- When the user requests whole-cartridge display during a protocol, preserve `whole_chip_camera` for every execution segment and keep verification disabled until the protocol ends or the user requests microscope inspection.
+- For whole-cartridge display, preserve `whole_chip_camera` on every execution segment and defer verification until microscope inspection is requested.
 - An active goal is not complete because a response summarized progress, emitted `NEXT_GUIDES`, or said it would continue. Continue until the goal-completion tool succeeds, an event wait is armed, or a real blocker requires user input. Complete only with current execution/status/vision/user evidence.
 
-- Use the signed Harness webhook only for protocol start, major steps, errors or blockers, required handoffs, and final completion. Pass snapshot paths so Harness encodes images outside model context; never send low-level actions or image base64 through the model.
-- In autonomous or no-disturb runs, recover routine failures with safe retries, shorter cardinal segments, re-verification, replanning, or replacement extraction. Preserve explicit handoffs such as manual injection with `protocol_step=true`; ask otherwise only for immediate safety hazards or irreversible hardware risk.
+- Use the signed Harness webhook for protocol milestones, errors, handoffs, and completion; pass snapshot paths, never image base64. In autonomous runs use safe retries, shorter cardinal segments, re-verification, and replanning; keep explicit manual handoffs.
 
 ## Guide Expansion Protocol
 
