@@ -44,9 +44,28 @@ def droplet_to_data(droplet):
 
 
 def droplet_from_data(data):
-    return Droplet(**{**data, "shape": {tuple(p) for p in data["shape"]},
-                     "origin_corner": tuple(data["origin_corner"]),
-                     "target_corner": tuple(data["target_corner"])})
+    # Older runtime snapshots could record an existing merge target as one of
+    # its own parents.  That lineage is meaningless and the Droplet invariant
+    # correctly rejects it during construction.  Repair only this legacy
+    # checkpoint boundary; live droplet creation remains strict.
+    droplet_id = int(data["id"])
+    parent_ids = []
+    for value in data.get("parent_ids") or []:
+        parent_id = int(value)
+        if parent_id != droplet_id and parent_id not in parent_ids:
+            parent_ids.append(parent_id)
+    parent = data.get("parent")
+    if parent is not None and int(parent) == droplet_id:
+        parent = None
+    return Droplet(**{
+        **data,
+        "id": droplet_id,
+        "parent": parent,
+        "parent_ids": parent_ids,
+        "shape": {tuple(p) for p in data["shape"]},
+        "origin_corner": tuple(data["origin_corner"]),
+        "target_corner": tuple(data["target_corner"]),
+    })
 
 
 def _json_plan_value(value):

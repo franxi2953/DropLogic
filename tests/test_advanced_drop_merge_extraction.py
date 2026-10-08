@@ -13,6 +13,7 @@ from droplogic.mcp.runtime import DropLogicMCPError, DropLogicMCPRuntime
 from droplogic.utils.advanced_drop import AdvancedDrop
 from droplogic.utils.advanced_drop.common import (
     DropletPlan,
+    DropletList,
     check_vital_space_conflict,
     create_droplet,
     get_droplet_positions,
@@ -543,6 +544,28 @@ class MergeRegressionTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "droplet_ids cannot be empty"):
             merge(droplets, MATRIX, [1], 1)
+
+    def test_existing_merge_target_is_not_recorded_as_its_own_parent(self):
+        source = make_droplet(17, (20, 20), {(0, 0)}, vital_space=0)
+        target = make_droplet(5, (30, 30), {(0, 0)}, vital_space=0)
+        system = SimpleNamespace(
+            logger=SimpleNamespace(debug=lambda *args, **kwargs: None,
+                                   warning=lambda *args, **kwargs: None),
+            state={"electrode_matrix": {"matrix": MATRIX.copy()}},
+        )
+        advanced = AdvancedDrop.__new__(AdvancedDrop)
+        advanced.system = system
+        advanced.plan = make_plan([source, target], active_ids=[17, 5])
+        advanced.droplets = DropletList(system, advanced)
+        advanced.droplets.extend([source, target])
+        advanced.extend_plan = lambda _existing, new, **_kwargs: new
+        new_plan = make_plan([source, target], active_ids=[5])
+        with patch("droplogic.utils.advanced_drop.merge",
+                   return_value=([source, target], new_plan)):
+            merged_id = advanced.merge([17], 5)
+        self.assertEqual(merged_id, 5)
+        self.assertEqual(advanced.droplets.get_droplet(5).parent_ids, [17])
+
 
     def test_core_merge_validation_suggests_staging_blocker(self):
         droplets = [
@@ -2085,6 +2108,22 @@ class DeleteDropletRegressionTests(unittest.TestCase):
         self.assertEqual("Input", restored.name)
         self.assertEqual("DNA in TE", restored.description)
         self.assertEqual([], restored.parent_ids)
+
+    def test_checkpoint_restore_filters_legacy_self_parent(self):
+        from droplogic.utils.advanced_drop.checkpoint import droplet_from_data
+
+        restored = droplet_from_data({
+            "id": 5,
+            "shape": [[0, 0]],
+            "origin_corner": [10, 10],
+            "target_corner": [10, 10],
+            "parent": 5,
+            "parent_ids": [17, 5],
+            "verified": None,
+            "active": True,
+        })
+        self.assertIsNone(restored.parent)
+        self.assertEqual([17], restored.parent_ids)
 
 
 class AdvancedDropPlanEditingRegressionTests(unittest.TestCase):
