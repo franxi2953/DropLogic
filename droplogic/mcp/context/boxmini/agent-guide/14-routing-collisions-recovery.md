@@ -5,6 +5,7 @@ Planning cadence belongs to shard 06; extraction-specific parameters belong to s
 Distance and workspace policy:
 - Keep targets and routes away from cartridge borders whenever possible, while respecting injection, waste, and explicit edge operations. Use inward parking with enough room for the entire droplet footprint, vital space, and turns.
 - Minimize travelled distance globally and per droplet. Prefer the closest legal target and reuse the current workspace when it satisfies the protocol; avoid needless out-and-back moves or rearrangements for visual symmetry.
+- Plan the complete protocol before extracting narrow droplets (`1x1`, `1xN`, or `Nx1`). Keep small droplets near their next operation and minimize their total travel; choose extraction and staging order so they do not need a later long relocation.
 - A stable merged or mixed droplet with more than one and fewer than twenty electrodes is often easier to route as one body. Prefer moving that large product directly over routing multiple small droplets and mixing them later when the protocol permits.
 
 Target and batch discipline:
@@ -19,10 +20,11 @@ Collisions and staged routing:
 - A long route for a droplet with a one-electrode-wide dimension is unsafe by
   default. `plan_move` rejects it before accepting the plan; use short
   horizontal/vertical segments with `transport_checkpoint_schedule()` (four
-  steps by default), execute, and verify before continuing. Only an intentional operator-approved
-  `force_long_move=true` may override that rejection, and the affected droplet
-  still needs checkpoints. This rule is per droplet, not a blanket rejection
-  of unrelated droplets in the same batch.
+  steps by default), execute, and verify before continuing. `force_long_move`
+  defaults to `false` and is a last-resort, operator-approved override only; it
+  never replaces the checkpoint schedule or per-checkpoint verification. This
+  rule is per droplet, not a blanket rejection of unrelated droplets in the
+  same batch.
 - SIPP reserves every active droplet's current/initial footprint. It cannot assume one droplet may enter another active start footprint merely because that blocker will leave later in the same call.
 - For swaps, crossings, reordering, or a target/vital space overlapping another current footprint, first move blockers to an intermediate parking position, execute and inspect that segment, then route to final targets in later batches.
 - For visual crossing tests, create staging lanes or parking space before crossing near the center. A correct crossing may require multiple executed segments.

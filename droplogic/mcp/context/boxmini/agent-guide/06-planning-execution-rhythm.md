@@ -13,12 +13,13 @@ This shard owns the plan -> execute -> wait -> verify loop. Use `agent-guide/14-
 1. Planning changes logical state only. Pool compatible low-risk operations until the next required observation or decision; never plan dependent work past that checkpoint.
 2. Inspect the planning result: `ok`, `planning_success`, validation fields, frame count, targets, and endpoints. The result normally contains the plan summary; Do not call `plan_summary()` again unless evidence is missing, ambiguous, or explicitly requested.
 3. Execute one bounded segment with `execute_segment_to_breakpoint`. Use the active execution view; view-specific behavior is defined in shard 09.
-4. Verify only at a required checkpoint: injection/extraction, a fault or recovery whose outcome affects the next action, or an explicit user request. Then plan the next dependent segment.
+4. For ordinary plans, verify only at a required checkpoint: injection/extraction, a fault or recovery whose outcome affects the next action, or an explicit user request. Narrow-droplet transport is the exception: every checkpoint returned by `transport_checkpoint_schedule()` is mandatory, not optional. Then plan the next dependent segment.
 
 - A simple square path may be planned as one bounded segment when no intermediate physical observation can change the remaining work.
 
 ## Long Transport Checkpoints
 
+- Plan the protocol globally before extracting narrow droplets. Choose their next operations and staging positions first, keep them close to those positions, and minimize their total travel; do not create small droplets early and move them long distances later when reordering the protocol would avoid that movement.
 - Never send a long transport of roughly `10` or more electrode steps as one
   unobserved movement for a droplet whose bounding box has `height == 1` or
   `width == 1`. Call `transport_checkpoint_schedule()` first. It selects only
@@ -65,9 +66,9 @@ This shard owns the plan -> execute -> wait -> verify loop. Use `agent-guide/14-
 - The normal recovery is to route that droplet in short cardinal segments:
   call `transport_checkpoint_schedule`, execute one checkpoint, verify the
   listed droplet, and continue from the last confirmed frame. Do not bypass
-  this gate casually. `force_long_move=true` is an explicit operator-approved
-  override for `plan_move`, and its result carries a warning; use it only when
-  the operator accepts the risk and still perform visual checkpoints.
+  this gate casually. `force_long_move` defaults to `false` and is a last-resort,
+  operator-approved override for `plan_move`; it never replaces the checkpoint
+  schedule or per-checkpoint visual verification. Its result carries a warning.
 
 - Keep physical movement batches at `5-10` active droplets, preferring `5` for dense, crossing, or large-footprint layouts. Follow target-validation warnings instead of overriding them.
 - For a large coordinated move within that batch limit, use `plan_move(planning_timeout=1200, background=true)`, then wait on `planning_job_status()` at its returned interval. Split larger requests into executed batches instead of increasing the timeout.

@@ -6011,8 +6011,8 @@ class DropLogicMCPRuntime:
                         message = (
                             "plan_move rejected a long route for one-electrode-wide droplet(s). "
                             "Execute short cardinal segments with transport_checkpoint_schedule, "
-                            "verify each segment, and continue only after confirmation. Pass "
-                            "force_long_move=true only when the operator explicitly accepts this risk. "
+                            "verify each segment, and continue only after confirmation. Use "
+                            "force_long_move=true only as a last resort when the operator explicitly accepts this risk. "
                             f"affected={json.dumps(narrow_moves, ensure_ascii=False, sort_keys=True)}"
                         )
                         payload = {
@@ -6030,7 +6030,7 @@ class DropLogicMCPRuntime:
                                 "allowed": True,
                                 "tool": "plan_move",
                                 "arguments": {**self.to_jsonable(arguments), "force_long_move": True},
-                                "instruction": "Prefer checkpointed cardinal segments and visual verification. Use force_long_move=true only for an intentional operator-approved override.",
+                                "instruction": "Prefer checkpointed cardinal segments and visual verification. Use force_long_move=true only as a last-resort, intentional operator-approved override.",
                             },
                         }
                         if rollback_on_invalid_plan:
@@ -6079,7 +6079,7 @@ class DropLogicMCPRuntime:
                     response["long_move_warning"] = {
                         "overridden": True,
                         "affected_droplets": self.to_jsonable(forced_moves),
-                        "message": "force_long_move=true bypassed the long narrow-droplet safety gate. Execute checkpointed segments and verify before continuing.",
+                        "message": "force_long_move=true bypassed the long narrow-droplet safety gate as a last-resort override. Execute checkpointed segments and verify before continuing.",
                     }
             if method == "move":
                 move_validation = self._validate_move_result(
