@@ -751,7 +751,7 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         stop_on_error: bool = True,
         hold_policy: str = "stable",
     ) -> Dict[str, Any]:
-        """Start a background temperature routine; poll status separately."""
+        """Start a background temperature-only routine; it never captures images."""
         return _runtime_call(
             runtime.start_temperature_routine,
             steps=steps,
@@ -808,7 +808,9 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         fluorescence from saved presets, or capture_mode='whole_chip_camera' for
         fixed whole-cartridge overview photos. hold_policy='stable' requires a
         continuous in-tolerance hold before capture; 'timed_capture' preserves
-        schedule and reports excursions in the result.
+        schedule and reports excursions in the result. A single long step
+        produces one photo after the hold; sample_interval_seconds is telemetry
+        only. Use start_time_series_capture for periodic incubation photos.
         """
         return _runtime_call(
             runtime.start_melting_curve_capture,
@@ -838,6 +840,76 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
             wait_before_check=wait_before_check,
             wait_after_check=wait_after_check,
         )
+
+    @mcp.tool()
+    def start_time_series_capture(
+        target_c: float,
+        duration_seconds: float,
+        interval_seconds: float,
+        droplet_ids: Optional[List[int]] = None,
+        channels: Optional[List[Any]] = None,
+        output_dir: Optional[str] = None,
+        capture_mode: str = "droplets",
+        visualizer: str = "streamer",
+        frame_source: str = "device_raw",
+        tolerance_c: float = 0.2,
+        settle_timeout_seconds: float = 600.0,
+        temperature_sample_interval_seconds: float = 5.0,
+        max_temperature_samples: int = 20,
+        require_settle: bool = True,
+        initial_capture: bool = True,
+        final_capture: bool = True,
+        metadata: Optional[Dict[str, Any]] = None,
+        capture_source: str = "pause_streamer",
+        restart_streamer: bool = True,
+        restore_low_light: bool = True,
+        image_format: str = "png",
+        wait_before_check: float = 0.5,
+        wait_after_check: float = 0.5,
+    ) -> Dict[str, Any]:
+        """Capture incubation images at an explicit interval.
+
+        ``interval_seconds`` is the photo interval. The separate
+        ``temperature_sample_interval_seconds`` only controls telemetry.
+        Poll ``time_series_capture_status`` and verify expected versus
+        completed captures before reporting success.
+        """
+        return _runtime_call(
+            runtime.start_time_series_capture,
+            target_c=target_c,
+            duration_seconds=duration_seconds,
+            interval_seconds=interval_seconds,
+            droplet_ids=droplet_ids,
+            channels=channels,
+            output_dir=output_dir,
+            capture_mode=capture_mode,
+            visualizer=visualizer,
+            frame_source=frame_source,
+            tolerance_c=tolerance_c,
+            settle_timeout_seconds=settle_timeout_seconds,
+            temperature_sample_interval_seconds=temperature_sample_interval_seconds,
+            max_temperature_samples=max_temperature_samples,
+            require_settle=require_settle,
+            initial_capture=initial_capture,
+            final_capture=final_capture,
+            metadata=metadata,
+            capture_source=capture_source,
+            restart_streamer=restart_streamer,
+            restore_low_light=restore_low_light,
+            image_format=image_format,
+            wait_before_check=wait_before_check,
+            wait_after_check=wait_after_check,
+        )
+
+    @mcp.tool()
+    def time_series_capture_status() -> Dict[str, Any]:
+        """Return status and expected/completed counts for incubation capture."""
+        return _runtime_call(runtime.time_series_capture_status)
+
+    @mcp.tool()
+    def cancel_time_series_capture() -> Dict[str, Any]:
+        """Cancel the active periodic incubation capture."""
+        return _runtime_call(runtime.cancel_time_series_capture)
 
     @mcp.tool()
     def melting_curve_capture_status() -> Dict[str, Any]:

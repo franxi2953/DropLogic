@@ -2407,6 +2407,96 @@ class BrightfieldPresetRuntimeTests(unittest.TestCase):
 
 
 class MeltingCurveCaptureRuntimeTests(unittest.TestCase):
+    def test_long_single_step_rejects_telemetry_as_photo_schedule(self):
+        runtime = DropLogicMCPRuntime()
+        runtime.system = SimpleNamespace()
+
+        with self.assertRaisesRegex(
+            DropLogicMCPError,
+            "sample_interval_seconds controls temperature telemetry only",
+        ):
+            runtime.start_melting_curve_capture(
+                temperature_steps=[{"target_c": 35, "hold_seconds": 21600}],
+                sample_interval_seconds=300,
+                capture_mode="whole_chip_camera",
+            )
+
+    def test_time_series_schedule_makes_photo_interval_explicit(self):
+        steps = DropLogicMCPRuntime._build_time_series_steps(
+            target_c=35,
+            duration_seconds=650,
+            interval_seconds=300,
+            initial_capture=True,
+            final_capture=True,
+            temperature_sample_interval_seconds=5,
+            max_temperature_samples=20,
+        )
+
+        self.assertEqual([step["scheduled_elapsed_seconds"] for step in steps], [0, 300, 600, 650])
+        self.assertEqual([step["hold_seconds"] for step in steps], [0, 300, 300, 50])
+        self.assertTrue(all(step["hold_policy"] == "timed_capture" for step in steps))
+        self.assertTrue(all(step["sample_interval_seconds"] == 5 for step in steps))
+
+    def test_time_series_tool_delegates_with_expected_capture_schedule(self):
+        runtime = DropLogicMCPRuntime()
+        runtime.system = SimpleNamespace()
+        captured = {}
+
+        def fake_start(**kwargs):
+            captured.update(kwargs)
+            return {"running": True, "protocol": kwargs["_protocol"]}
+
+        runtime.start_melting_curve_capture = fake_start
+        status = runtime.start_time_series_capture(
+            target_c=35,
+            duration_seconds=600,
+            interval_seconds=300,
+            capture_mode="whole_chip_camera",
+        )
+
+        self.assertEqual(status["protocol"], "time_series_capture")
+        self.assertEqual(len(captured["temperature_steps"]), 3)
+        self.assertEqual(captured["metadata"]["expected_capture_count"], 3)
+        self.assertEqual(captured["metadata"]["interval_seconds"], 300)
+        self.assertEqual(captured["_protocol"], "time_series_capture")
+
+    def test_time_series_status_counts_completed_capture_events(self):
+        runtime = DropLogicMCPRuntime()
+        runtime.system = SimpleNamespace()
+        runtime.set_execution_view_mode = lambda **_kwargs: {"ok": True}
+        runtime._temperature_hold_impl = lambda **kwargs: {
+            "ok": True,
+            "target_c": kwargs["target_c"],
+            "hold_seconds": kwargs["hold_seconds"],
+            "settled": True,
+            "final_temperature_c": kwargs["target_c"],
+            "samples": [],
+        }
+        runtime._capture_melting_curve_step = lambda step, _options, _hold, view_setup=None: {
+            "ok": True,
+            "path": f"step-{step['index']}.png",
+            "output_dir": "/tmp/time-series",
+            "metadata_path": "/tmp/time-series/status.json",
+            "temperature_label": f"{step['target_c']}C",
+            "capture_source": "test",
+        }
+
+        runtime.start_time_series_capture(
+            target_c=35,
+            duration_seconds=2,
+            interval_seconds=1,
+            capture_mode="whole_chip_camera",
+        )
+        runtime._melting_curve_thread.join(timeout=2.0)
+        status = runtime.time_series_capture_status()
+
+        self.assertTrue(status["completed"])
+        self.assertTrue(status["ok"])
+        self.assertEqual(status["protocol"], "time_series_capture")
+        self.assertEqual(status["expected_capture_count"], 3)
+        self.assertEqual(status["completed_capture_count"], 3)
+        self.assertEqual(status["last_result"]["scheduled_elapsed_seconds"], 2)
+
     def test_temperature_hold_timed_capture_reports_excursions(self):
         runtime = DropLogicMCPRuntime()
         runtime.system = SimpleNamespace(
@@ -2664,6 +2754,8 @@ class MeltingCurveCaptureRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(len(capture_calls), 3)
         self.assertEqual(status["completed_steps"], 3)
+        self.assertEqual(status["expected_capture_count"], 3)
+        self.assertEqual(status["completed_capture_count"], 3)
         self.assertEqual(status["last_result"]["capture"]["image_count"], 2)
         self.assertEqual(status["result_count"], 3)
         self.assertEqual(len(runtime._melting_curve_status["results"]), 3)

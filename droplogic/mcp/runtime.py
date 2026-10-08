@@ -1722,9 +1722,10 @@ class DropLogicMCPRuntime:
                 ) if key in value
             }
         keys = (
-            "ok", "routine_id", "running", "completed", "paused",
+            "ok", "protocol", "routine_id", "running", "completed", "paused",
             "cancel_requested", "started_at", "finished_at", "current_step_index",
-            "active_step", "completed_steps", "requested_steps", "error",
+            "active_step", "completed_steps", "requested_steps", "expected_capture_count",
+            "completed_capture_count", "error",
             "metadata_path", "capture_mode", "frame_source", "visualizer",
             "channels", "droplet_ids", "last_sample", "last_capture",
             "thread_alive", "recommended_wait_seconds", "next_check_after_seconds",
@@ -1743,7 +1744,7 @@ class DropLogicMCPRuntime:
                         key: self.to_jsonable(last[key])
                         for key in (
                             "index", "step_index", "target_c", "actual_c", "hold_seconds",
-                            "samples_count", "sample_count", "capture_path",
+                            "scheduled_elapsed_seconds", "samples_count", "sample_count", "capture_path",
                             "ok", "error",
                         ) if key in last
                     }
@@ -2691,8 +2692,11 @@ class DropLogicMCPRuntime:
                     "configure_microscope_imaging",
                     "capture_droplet_images",
                     "start_melting_curve_capture",
+                    "start_time_series_capture",
                     "melting_curve_capture_status",
+                    "time_series_capture_status",
                     "cancel_melting_curve_capture",
+                    "cancel_time_series_capture",
                 ],
                 "temperature": [
                     "temperature_hold",
@@ -2700,8 +2704,11 @@ class DropLogicMCPRuntime:
                     "temperature_routine_status",
                     "cancel_temperature_routine",
                     "start_melting_curve_capture",
+                    "start_time_series_capture",
                     "melting_curve_capture_status",
+                    "time_series_capture_status",
                     "cancel_melting_curve_capture",
+                    "cancel_time_series_capture",
                 ],
                 "droplets": [
                     "clear_droplet_state",
@@ -2816,8 +2823,11 @@ class DropLogicMCPRuntime:
                 "configure_microscope_imaging",
                 "capture_droplet_images",
                 "start_melting_curve_capture",
+                "start_time_series_capture",
                 "melting_curve_capture_status",
+                "time_series_capture_status",
                 "cancel_melting_curve_capture",
+                "cancel_time_series_capture",
             ],
             "light_tools": [
                 "set_light_state",
@@ -2829,8 +2839,11 @@ class DropLogicMCPRuntime:
                 "temperature_routine_status",
                 "cancel_temperature_routine",
                 "start_melting_curve_capture",
+                "start_time_series_capture",
                 "melting_curve_capture_status",
+                "time_series_capture_status",
                 "cancel_melting_curve_capture",
+                "cancel_time_series_capture",
             ],
             "state_tools": {
                 "safe_by_default": True,
@@ -4092,7 +4105,7 @@ class DropLogicMCPRuntime:
         stop_on_error: bool = True,
         hold_policy: str = "stable",
     ) -> Dict[str, Any]:
-        """Start a background temperature routine and return immediately."""
+        """Start a background temperature-only routine and return immediately."""
         normalized_steps = self._normalize_temperature_steps(
             steps=steps,
             tolerance_c=tolerance_c,
@@ -4199,13 +4212,64 @@ class DropLogicMCPRuntime:
         image_format: str = "png",
         wait_before_check: float = 0.5,
         wait_after_check: float = 0.5,
+        _protocol: str = "melting_curve_capture",
     ) -> Dict[str, Any]:
-        """Start a background melting curve that captures an image after every temperature step."""
+        """Start a background melting curve that captures after every temperature step.
+
+        ``sample_interval_seconds`` samples temperature telemetry; it does not
+        schedule images. Periodic incubation images use
+        :meth:`start_time_series_capture`.
+        """
         self.require_system()
         capture_mode = self._normalize_melting_curve_capture_mode(capture_mode)
-        if not isinstance(metadata or {}, dict):
+        if metadata is not None and not isinstance(metadata, dict):
             raise DropLogicMCPError("metadata must be an object when provided.")
         metadata = dict(metadata or {})
+
+        # A long single step plus a short telemetry interval is a common
+        # accidental request for a time series.  The melting-curve contract
+        # captures once, after the step completes; fail before starting a
+        # multi-hour background job so the caller cannot mistake telemetry for
+        # photos.  An explicit step-end declaration keeps the intentional
+        # single-final-photo workflow available.
+        if (
+            _protocol != "time_series_capture"
+            and temperature_steps is not None
+            and len(temperature_steps) == 1
+        ):
+            raw_step = temperature_steps[0]
+            if isinstance(raw_step, dict):
+                try:
+                    raw_hold = float(
+                        raw_step.get(
+                            "hold_seconds",
+                            raw_step.get("duration_seconds", raw_step.get("hold", 0)),
+                        )
+                        or 0
+                    )
+                    raw_interval = max(0.1, float(raw_step.get("sample_interval_seconds", sample_interval_seconds)))
+                except (TypeError, ValueError) as exc:
+                    raise DropLogicMCPError(
+                        "temperature_steps[0] has an invalid hold or sample interval."
+                    ) from exc
+                capture_schedule = str(metadata.get("capture_schedule", "")).strip().lower()
+                purpose = str(
+                    metadata.get("purpose", metadata.get("protocol", metadata.get("experiment_type", "")))
+                ).strip().lower()
+                looks_like_time_series = any(
+                    marker in purpose for marker in ("incub", "time_series", "timeseries", "kinetic", "monitor")
+                )
+                if (
+                    raw_hold >= max(900.0, raw_interval * 10.0)
+                    and capture_schedule not in {"step_end", "single_capture", "single_final"}
+                ) or looks_like_time_series:
+                    raise DropLogicMCPError(
+                        "This melting-curve request has one long temperature step, so it will produce "
+                        "one photo after the hold. sample_interval_seconds controls temperature telemetry "
+                        "only; it does not schedule photos. Use start_time_series_capture for periodic "
+                        "incubation images, or set metadata.capture_schedule='step_end' when one final "
+                        "photo is intentional."
+                    )
 
         if temperature_steps is not None:
             steps = self._normalize_temperature_steps(
@@ -4286,6 +4350,7 @@ class DropLogicMCPRuntime:
             self._melting_curve_stop_event.clear()
             self._melting_curve_status = {
                 "routine_id": routine_id,
+                "protocol": str(_protocol or "melting_curve_capture"),
                 "running": True,
                 "completed": False,
                 "cancel_requested": False,
@@ -4293,8 +4358,10 @@ class DropLogicMCPRuntime:
                 "started_at": time.time(),
                 "finished_at": None,
                 "requested_steps": len(steps),
+                "expected_capture_count": len(steps),
                 "current_step_index": 0,
                 "completed_steps": 0,
+                "completed_capture_count": 0,
                 "capture_mode": capture_mode,
                 "output_dir": output_dir,
                 "metadata_path": os.path.join(output_dir, "melting_curve_capture_status.json"),
@@ -4327,6 +4394,7 @@ class DropLogicMCPRuntime:
                     "wait_before_check": wait_before_check,
                     "wait_after_check": wait_after_check,
                     "hold_policy": self._normalize_hold_policy(hold_policy),
+                    "protocol": str(_protocol or "melting_curve_capture"),
                 },
                 "stop_on_error": bool(stop_on_error),
             }
@@ -4351,6 +4419,7 @@ class DropLogicMCPRuntime:
                         "wait_before_check": wait_before_check,
                         "wait_after_check": wait_after_check,
                         "hold_policy": self._normalize_hold_policy(hold_policy),
+                        "protocol": str(_protocol or "melting_curve_capture"),
                     },
                 ),
                 name=f"DropLogicMeltingCurveCapture-{routine_id}",
@@ -4358,6 +4427,148 @@ class DropLogicMCPRuntime:
             )
             self._melting_curve_thread.start()
             return self.melting_curve_capture_status()
+
+    @staticmethod
+    def _build_time_series_steps(
+        target_c: float,
+        duration_seconds: float,
+        interval_seconds: float,
+        initial_capture: bool,
+        final_capture: bool,
+        temperature_sample_interval_seconds: float,
+        max_temperature_samples: int,
+    ) -> List[Dict[str, Any]]:
+        """Build explicit step boundaries for periodic capture.
+
+        The existing melting-curve runner captures after each step.  Encoding
+        the schedule as steps lets the time-series tool reuse its tested
+        temperature settling, capture, status, and cancellation behavior while
+        giving ``interval_seconds`` an unambiguous photo meaning.
+        """
+        duration = max(0.0, float(duration_seconds))
+        interval = float(interval_seconds)
+        if interval <= 0:
+            raise DropLogicMCPError("interval_seconds must be greater than zero.")
+        if duration / interval > 10000:
+            raise DropLogicMCPError(
+                "The time-series schedule would contain more than 10,000 capture events. "
+                "Increase interval_seconds or shorten duration_seconds."
+            )
+        if not initial_capture and not final_capture and duration <= 0:
+            raise DropLogicMCPError(
+                "A zero-duration time series needs initial_capture or final_capture enabled."
+            )
+
+        capture_times: List[float] = []
+        if initial_capture:
+            capture_times.append(0.0)
+        next_time = interval
+        while next_time < duration - 1e-9:
+            capture_times.append(round(next_time, 6))
+            next_time += interval
+        if final_capture and (not capture_times or capture_times[-1] < duration - 1e-9):
+            capture_times.append(round(duration, 6))
+        if not capture_times:
+            raise DropLogicMCPError(
+                "The time-series schedule contains no captures. Enable initial_capture or final_capture."
+            )
+
+        steps: List[Dict[str, Any]] = []
+        previous_time = 0.0
+        for index, capture_time in enumerate(capture_times):
+            steps.append(
+                {
+                    "index": index,
+                    "target_c": float(target_c),
+                    "hold_seconds": max(0.0, round(capture_time - previous_time, 6)),
+                    "sample_interval_seconds": max(0.1, float(temperature_sample_interval_seconds)),
+                    "max_samples": max(1, int(max_temperature_samples)),
+                    "hold_policy": "timed_capture",
+                    "scheduled_elapsed_seconds": capture_time,
+                }
+            )
+            previous_time = capture_time
+        return steps
+
+    def start_time_series_capture(
+        self,
+        target_c: float,
+        duration_seconds: float,
+        interval_seconds: float,
+        droplet_ids: Optional[List[int]] = None,
+        channels: Optional[List[Any]] = None,
+        output_dir: Optional[str] = None,
+        capture_mode: str = "droplets",
+        visualizer: str = "streamer",
+        frame_source: str = "device_raw",
+        tolerance_c: float = 0.2,
+        settle_timeout_seconds: float = 600.0,
+        temperature_sample_interval_seconds: float = 5.0,
+        max_temperature_samples: int = 20,
+        require_settle: bool = True,
+        initial_capture: bool = True,
+        final_capture: bool = True,
+        metadata: Optional[Dict[str, Any]] = None,
+        capture_source: str = "pause_streamer",
+        restart_streamer: bool = True,
+        restore_low_light: bool = True,
+        image_format: str = "png",
+        wait_before_check: float = 0.5,
+        wait_after_check: float = 0.5,
+    ) -> Dict[str, Any]:
+        """Start periodic incubation images at one temperature setpoint.
+
+        ``interval_seconds`` schedules photos.  Temperature telemetry is
+        independently controlled by ``temperature_sample_interval_seconds``.
+        The returned status reports expected and completed capture counts.
+        """
+        self.require_system()
+        if float(duration_seconds) < 0:
+            raise DropLogicMCPError("duration_seconds must be zero or greater.")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise DropLogicMCPError("metadata must be an object when provided.")
+        steps = self._build_time_series_steps(
+            target_c=target_c,
+            duration_seconds=duration_seconds,
+            interval_seconds=interval_seconds,
+            initial_capture=bool(initial_capture),
+            final_capture=bool(final_capture),
+            temperature_sample_interval_seconds=temperature_sample_interval_seconds,
+            max_temperature_samples=max_temperature_samples,
+        )
+        user_metadata = dict(metadata or {})
+        user_metadata.update(
+            {
+                "protocol": "time_series_capture",
+                "duration_seconds": float(duration_seconds),
+                "interval_seconds": float(interval_seconds),
+                "expected_capture_count": len(steps),
+            }
+        )
+        return self.start_melting_curve_capture(
+            temperature_steps=steps,
+            droplet_ids=droplet_ids,
+            channels=channels,
+            output_dir=output_dir,
+            capture_mode=capture_mode,
+            visualizer=visualizer,
+            frame_source=frame_source,
+            tolerance_c=tolerance_c,
+            settle_timeout_seconds=settle_timeout_seconds,
+            sample_interval_seconds=temperature_sample_interval_seconds,
+            require_settle=require_settle,
+            max_samples_per_step=max_temperature_samples,
+            hold_policy="timed_capture",
+            stop_on_error=True,
+            metadata=user_metadata,
+            capture_source=capture_source,
+            restart_streamer=restart_streamer,
+            restore_low_light=restore_low_light,
+            image_format=image_format,
+            wait_before_check=wait_before_check,
+            wait_after_check=wait_after_check,
+            _protocol="time_series_capture",
+        )
 
     def melting_curve_capture_status(self) -> Dict[str, Any]:
         """Return compact status for the active or last melting-curve capture."""
@@ -4376,6 +4587,18 @@ class DropLogicMCPRuntime:
             status["next_check_after_seconds"] = status["recommended_wait_seconds"]
             return self._compact_melting_curve_status(status)
 
+    def time_series_capture_status(self) -> Dict[str, Any]:
+        """Return status for the periodic incubation capture workflow."""
+        status = self.melting_curve_capture_status()
+        if status.get("protocol") != "time_series_capture":
+            return {
+                "running": False,
+                "completed": False,
+                "thread_alive": False,
+                "message": "No time-series capture has been started in this runtime.",
+            }
+        return status
+
     def cancel_melting_curve_capture(self) -> Dict[str, Any]:
         """Ask the active melting-curve capture to stop after its current wait/capture."""
         with self._melting_curve_lock:
@@ -4388,6 +4611,17 @@ class DropLogicMCPRuntime:
             self._melting_curve_stop_event.set()
             self._melting_curve_status["cancel_requested"] = True
             return self.melting_curve_capture_status()
+
+    def cancel_time_series_capture(self) -> Dict[str, Any]:
+        """Cancel the active periodic incubation capture, if any."""
+        status = self.time_series_capture_status()
+        if status.get("protocol") != "time_series_capture":
+            return {
+                "ok": True,
+                "cancel_requested": False,
+                "message": "No time-series capture is active.",
+            }
+        return self.cancel_melting_curve_capture()
 
     def pause_melting_curve_capture(self) -> Dict[str, Any]:
         """Pause an active melting-curve capture at the next safe step boundary."""
@@ -11419,25 +11653,26 @@ class DropLogicMCPRuntime:
                 raise DropLogicMCPError(f"Temperature step {index} is missing target_c.")
 
             hold = step.get("hold_seconds", step.get("duration_seconds", step.get("hold", 0)))
-            normalized.append(
-                {
-                    "index": index,
-                    "target_c": float(target),
-                    "hold_seconds": max(0.0, float(hold or 0)),
-                    "tolerance_c": max(0.0, float(step.get("tolerance_c", tolerance_c))),
-                    "settle_timeout_seconds": max(
-                        0.0,
-                        float(step.get("settle_timeout_seconds", settle_timeout_seconds)),
-                    ),
-                    "sample_interval_seconds": max(
-                        0.1,
-                        float(step.get("sample_interval_seconds", sample_interval_seconds)),
-                    ),
-                    "require_settle": bool(step.get("require_settle", require_settle)),
-                    "hold_policy": self._normalize_hold_policy(step.get("hold_policy", hold_policy)),
-                    "max_samples": max(1, int(step.get("max_samples", max_samples_per_step))),
-                }
-            )
+            normalized_step = {
+                "index": index,
+                "target_c": float(target),
+                "hold_seconds": max(0.0, float(hold or 0)),
+                "tolerance_c": max(0.0, float(step.get("tolerance_c", tolerance_c))),
+                "settle_timeout_seconds": max(
+                    0.0,
+                    float(step.get("settle_timeout_seconds", settle_timeout_seconds)),
+                ),
+                "sample_interval_seconds": max(
+                    0.1,
+                    float(step.get("sample_interval_seconds", sample_interval_seconds)),
+                ),
+                "require_settle": bool(step.get("require_settle", require_settle)),
+                "hold_policy": self._normalize_hold_policy(step.get("hold_policy", hold_policy)),
+                "max_samples": max(1, int(step.get("max_samples", max_samples_per_step))),
+            }
+            if "scheduled_elapsed_seconds" in step:
+                normalized_step["scheduled_elapsed_seconds"] = float(step["scheduled_elapsed_seconds"])
+            normalized.append(normalized_step)
         return normalized
 
     def _normalize_melting_curve_steps(
@@ -11530,6 +11765,13 @@ class DropLogicMCPRuntime:
             )
             capture = result.get("capture") if isinstance(result.get("capture"), dict) else None
             if capture:
+                self._melting_curve_status["completed_capture_count"] = sum(
+                    1
+                    for item in results
+                    if isinstance(item, dict)
+                    and isinstance(item.get("capture"), dict)
+                    and item["capture"].get("ok")
+                )
                 self._melting_curve_status["last_capture"] = self.to_jsonable(capture)
                 if capture.get("path"):
                     self._melting_curve_status["path"] = capture.get("path")
@@ -11635,7 +11877,7 @@ class DropLogicMCPRuntime:
         metadata = dict(options.get("metadata") or {})
         metadata.update(
             {
-                "protocol": "melting_curve_capture",
+                "protocol": str(options.get("protocol") or "melting_curve_capture"),
                 "step_index": int(step["index"]),
                 "target_c": target,
                 "temperature_label": label,
@@ -11643,6 +11885,8 @@ class DropLogicMCPRuntime:
                 "settled": hold_result.get("settled"),
             }
         )
+        if "scheduled_elapsed_seconds" in step:
+            metadata["scheduled_elapsed_seconds"] = step["scheduled_elapsed_seconds"]
 
         capture_mode = options["capture_mode"]
         if capture_mode == "droplets":
@@ -11738,7 +11982,7 @@ class DropLogicMCPRuntime:
                     sample_interval_seconds=step["sample_interval_seconds"],
                     require_settle=step["require_settle"],
                     max_samples=int(step.get("max_samples", 20)),
-                    hold_policy=str(step.get("hold_policy", options.get("hold_policy", "stable"))),
+                    hold_policy=str(step.get("hold_policy", "stable")),
                     stop_event=self._temperature_routine_stop_event,
                     status_callback=lambda sample, rid=routine_id: self._update_temperature_routine_status(
                         rid,
@@ -11833,6 +12077,8 @@ class DropLogicMCPRuntime:
                     "samples": hold_result.get("samples", []),
                     "hold": self._compact_temperature_hold_result(hold_result),
                 }
+                if "scheduled_elapsed_seconds" in step:
+                    step_result["scheduled_elapsed_seconds"] = step["scheduled_elapsed_seconds"]
 
                 if self._melting_curve_stop_event.is_set():
                     step_result["ok"] = False
