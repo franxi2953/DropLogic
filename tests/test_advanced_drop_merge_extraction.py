@@ -2587,7 +2587,9 @@ class MeltingCurveCaptureRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(len(capture_calls), 3)
         self.assertEqual(status["completed_steps"], 3)
-        self.assertEqual(status["results"][-1]["capture"]["image_count"], 2)
+        self.assertEqual(status["last_result"]["capture"]["image_count"], 2)
+        self.assertEqual(status["result_count"], 3)
+        self.assertEqual(len(runtime._melting_curve_status["results"]), 3)
         self.assertIn("31C", status["path"])
 
 
