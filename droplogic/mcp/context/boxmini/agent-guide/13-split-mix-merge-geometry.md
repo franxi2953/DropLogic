@@ -22,6 +22,15 @@ Mixing:
 - A 2-D loop does not bypass collisions. Every intermediate body and vital-space footprint must remain clear.
 
 Merge:
+- Stage the inputs before forming the product. First move each source droplet
+  into a nearby, open staging area around the intended merge hub, execute and
+  inspect that short segment, then call `plan_merge`. Do not ask one merge call
+  to bring widely separated droplets together and immediately rely on the
+  product frame; this makes a long transport harder to observe and recover.
+- `plan_merge` carries the same narrow-transport diagnostics as `plan_move`.
+  A `1x1`, `1xN`, or `Nx1` source travelling a long distance must produce a
+  transport warning and a `transport_checkpoint_schedule` recommendation. Use
+  those checkpoints for the staging segment before retrying the merge.
 - Move non-merge droplets away from the merge target first. Prefer an open hub roughly 4-8 electrodes from nearby droplets, then execute the merge before mixing or final routing.
 - The merged product inherits the largest `vital_space` of every liquid input, including an existing target droplet. Treat the returned merged `vital_space` as authoritative and never delete/recreate a product merely to rebind this metadata.
 - A default merged product can be compact but non-rectangular. If it will later be split isometrically, request compatible dimensions before executing the merge, for example `forced_width=4, forced_height=2` for eight electrodes.

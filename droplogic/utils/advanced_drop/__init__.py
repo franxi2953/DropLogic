@@ -1149,6 +1149,12 @@ class AdvancedDrop:
             targets_reached=combined_targets_reached,
             event_id_per_frame=[],
             transport_checkpoints=copy.deepcopy(getattr(existing_plan, "transport_checkpoints", {})),
+            # Diagnostics belong to the newly appended transport segment.  A
+            # merge builds its own SIPP plan, so preserve its narrow-route
+            # warning when the segment is spliced onto an existing timeline.
+            transport_warnings=copy.deepcopy(
+                getattr(new_plan, "transport_warnings", []) or []
+            ),
             droplet_shapes={
                 int(did): list(shape)
                 for source in (
@@ -1561,6 +1567,10 @@ class AdvancedDrop:
                 "shape": set(d.shape),
                 "electrode_count": getattr(d, "electrode_count", None),
                 "vital_space": getattr(d, "vital_space", None),
+                "active": getattr(d, "active", True),
+                "parent": getattr(d, "parent", None),
+                "parent_ids": list(getattr(d, "parent_ids", []) or []),
+                "verified": getattr(d, "verified", None),
             }
             for d in pre_droplets
         }
@@ -1577,6 +1587,10 @@ class AdvancedDrop:
                     droplet.electrode_count = snapshot["electrode_count"]
                 if snapshot["vital_space"] is not None:
                     droplet.vital_space = snapshot["vital_space"]
+                droplet.active = snapshot["active"]
+                droplet.parent = snapshot["parent"]
+                droplet.parent_ids = list(snapshot["parent_ids"])
+                droplet.verified = snapshot["verified"]
             self.droplets.clear()
             self.droplets.extend(pre_droplets)
 
@@ -1711,6 +1725,12 @@ class AdvancedDrop:
         source_ids = [int(item) for item in droplet_ids if int(item) != int(merged_id)]
         merged_droplet = self.droplets.get_droplet(int(merged_id))
         if merged_droplet is not None:
+            # A merge into an existing target includes that target in the
+            # provenance list, but a droplet can never be its own parent.  The
+            # old assignment left the target ID in ``parent_ids`` and made
+            # later checkpoint deserialization fail with
+            # "A droplet cannot be its own parent".
+            source_ids = [source_id for source_id in source_ids if source_id != int(merged_id)]
             merged_droplet.parent = source_ids[0] if source_ids else None
             merged_droplet.parent_ids = source_ids
 

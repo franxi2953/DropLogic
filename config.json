@@ -155,12 +155,12 @@
                 "channel": "Brightfield",
                 "microscope_settings": {
                     "auto_exposure": false,
-                    "exposure_time": 100000,
+                    "exposure_time": 12000,
                     "gain": 0
                 },
                 "light_settings": {
                     "light_on": true,
-                    "coaxial_intensity": 6,
+                    "coaxial_intensity": 30,
                     "ring_intensity": 0
                 },
                 "notes": "Microscope Brightfield inspection preset."
@@ -210,8 +210,8 @@
         "initial_voltages": [
             60,
             55,
-            0,
-            0,
+            55,
+            55,
             55,
             55,
             55,
@@ -229,22 +229,22 @@
             }
         },
         "chip_origin": {
-            "X": 61423,
-            "Y": 8534,
-            "Z": 10187
+            "X": 61345,
+            "Y": 8540,
+            "Z": 9957
         },
         "electrode_mapping": {
             "offset_x": 0,
             "offset_y": 0,
             "inter_row": [
-                -250.59055118110237,
-                -0.2204724409448819,
-                -5.141732283464567
+                -250.1811023622047,
+                -0.2440944881889764,
+                -4.850393700787402
             ],
             "inter_column": [
-                2.0078740157480315,
-                -49.95275590551181,
-                6.700787401574803
+                1.763779527559055,
+                -49.94488188976378,
+                6.4015748031496065
             ]
         },
         "backlash_steps": {

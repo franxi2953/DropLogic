@@ -72,6 +72,15 @@ merged_id = ad.merge(
 
 This is useful when droplets need extra electrical support at the merge destination.
 
+## Staging Before A Merge
+
+Bring the source droplets into a nearby open staging area before forming the
+product. Execute and inspect that short approach segment, then call `merge()`
+or `plan_merge()` for the final docking and consolidation. A single merge call
+can route its inputs, but widely separated narrow droplets receive the same
+long-transport warning and checkpoint recommendation as ordinary movement; use
+`transport_checkpoint_schedule()` and verify the staging route before merging.
+
 ## Target Validation
 
 Use `validate_merge_target_layout()` to diagnose the merge hub before appending plan frames:

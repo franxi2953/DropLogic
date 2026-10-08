@@ -566,6 +566,44 @@ class MergeRegressionTests(unittest.TestCase):
         self.assertEqual(merged_id, 5)
         self.assertEqual(advanced.droplets.get_droplet(5).parent_ids, [17])
 
+    def test_merge_marks_sources_historical_and_keeps_object_paths(self):
+        droplets = [
+            make_droplet(1, (10, 10), {(0, 0)}, vital_space=1),
+            make_droplet(2, (10, 20), {(0, 0)}, vital_space=1),
+        ]
+
+        updated, new_plan = merge(droplets, MATRIX, [1, 2], (20, 20))
+
+        merged = next(droplet for droplet in updated if droplet.id == 3)
+        self.assertFalse(next(droplet for droplet in updated if droplet.id == 1).active)
+        self.assertFalse(next(droplet for droplet in updated if droplet.id == 2).active)
+        self.assertTrue(merged.active)
+        self.assertEqual(new_plan.active_droplets_per_frame[-1], [3])
+        self.assertEqual(set(new_plan.droplet_shapes), {1, 2, 3})
+        self.assertGreater(len(set(new_plan.droplet_trajectories[1])), 1)
+        self.assertGreater(len(set(new_plan.droplet_trajectories[2])), 1)
+        self.assertEqual(new_plan.droplet_trajectories[3][-1], merged.origin_corner)
+
+    def test_merge_into_existing_marks_only_joiners_historical(self):
+        droplets = [
+            make_droplet(1, (10, 10), {(0, 0)}, vital_space=1),
+            make_droplet(2, (10, 20), {(0, 0)}, vital_space=1),
+            make_droplet(3, (20, 20), {(0, 0)}, vital_space=1),
+        ]
+
+        updated, new_plan = merge(droplets, MATRIX, [1, 2], 3)
+
+        self.assertFalse(next(droplet for droplet in updated if droplet.id == 1).active)
+        self.assertFalse(next(droplet for droplet in updated if droplet.id == 2).active)
+        self.assertTrue(next(droplet for droplet in updated if droplet.id == 3).active)
+        merged = next(droplet for droplet in updated if droplet.id == 3)
+        self.assertEqual(merged.parent_ids, [1, 2])
+        self.assertNotIn(3, merged.parent_ids)
+        self.assertEqual(new_plan.active_droplets_per_frame[-1], [3])
+        self.assertIn(1, new_plan.droplet_shapes)
+        self.assertIn(2, new_plan.droplet_shapes)
+        self.assertIn(3, new_plan.droplet_shapes)
+
 
     def test_core_merge_validation_suggests_staging_blocker(self):
         droplets = [

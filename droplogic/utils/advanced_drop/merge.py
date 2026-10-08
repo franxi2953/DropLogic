@@ -22,7 +22,7 @@ from .common import (
     get_droplet_positions,
     relax_droplet_shape,
 )
-from .move import move  # SIPP planner with hub relaxation
+from .move import move, transport_warnings  # SIPP planner with hub relaxation
 
 
 # ---------- helpers ----------
@@ -397,8 +397,25 @@ def merge(
     trajs: Dict[int, List[Tuple[int, int]]] = dict(sipp_plan.droplet_trajectories or {})
     frame_count = len(frames)
 
-    # Activate merged footprint from docking frame onward to prevent liquid escape
-    for frame_idx in range(max(0, docking_lb), frame_count):
+    # Activate the merged footprint only once every source has actually
+    # reached the docking cell.  ``docking_lb`` is a Manhattan lower bound; a
+    # constrained SIPP route can take longer.  Using the lower bound alone
+    # energized the product footprint while source droplets were still in
+    # transit, which made the scene look like moving electrodes without a
+    # coherent droplet object.
+    def _stable_arrival_frame(trajectory: List[Tuple[int, int]]) -> int:
+        if not trajectory:
+            return 0
+        for index, position in enumerate(trajectory):
+            if position == travel_point and all(item == travel_point for item in trajectory[index:]):
+                return index
+        return len(trajectory) - 1
+
+    consolidation_frame = max(
+        [_stable_arrival_frame(trajs.get(d.id, [])) for d in merging] or [docking_lb]
+    )
+    consolidation_frame = max(0, min(consolidation_frame, frame_count))
+    for frame_idx in range(consolidation_frame, frame_count):
         # Add merged footprint to this frame
         for (dr, dc) in square_rel:
             x, y = merged_corner[0] + dr, merged_corner[1] + dc
@@ -483,6 +500,8 @@ def merge(
         merged_droplet.electrode_count = total_e
         merged_droplet.origin_corner = merged_corner
         merged_droplet.vital_space = merged_vital_space
+        merged_droplet.parent = merging[0].id if merging else None
+        merged_droplet.parent_ids = [d.id for d in merging if d.id != merged_droplet.id]
         logger.debug(
             f"[MERGE DEBUG] updated existing droplet id={merged_droplet.id} at {merged_corner}, size={len(square_rel)}"
         )
@@ -495,6 +514,8 @@ def merge(
             merged_corner,
             shape=square_rel,
             vital_space=merged_vital_space,
+            parent=merging[0].id if merging else None,
+            parent_ids=[d.id for d in merging],
         )
         merged_droplet.electrode_count = total_e
         merged_droplet.shape = square_rel
@@ -505,6 +526,23 @@ def merge(
             f"[MERGE DEBUG] created new droplet id={merged_id_future} at {merged_corner}, size={len(square_rel)}"
         )
         # Keep all droplets in list - merging droplets remain but inactive in plan
+
+    # Preserve the footprint metadata produced by the movement planner.  Merge
+    # builds a new plan after SIPP has finished, so dropping this metadata here
+    # used to make the dashboard treat the route as an electrode-only animation
+    # and prevented the narrow-transport checkpoint policy from seeing the
+    # source shapes.
+    droplet_shapes = {
+        int(d.id): [tuple(cell) for cell in sorted(getattr(d, "shape", set()) or set())]
+        for d in droplets
+    }
+    if target_droplet is not None:
+        droplet_shapes[int(target_droplet.id)] = [
+            tuple(cell) for cell in sorted(square_rel)
+        ]
+    droplet_shapes[int(merged_id_future)] = [
+        tuple(cell) for cell in sorted(square_rel)
+    ]
 
     # Build final DropletPlan
     new_plan = DropletPlan(
@@ -517,14 +555,32 @@ def merge(
         conflicts_resolved=[],
         targets_reached={did: (trajs.get(did, []) and trajs[did][-2] == travel_point)
                          for did in (d.id for d in merging)},
-        event_id_per_frame=[]
+        event_id_per_frame=[],
+        droplet_shapes=droplet_shapes,
     )
+
+    # Keep the same transport diagnostics as a normal move().  In particular,
+    # a merge may route a 1xN/Nx1/1x1 source over a long distance; callers must
+    # receive the checkpoint recommendation even though merge constructs its
+    # final consolidation frame itself.
+    new_plan.transport_warnings = transport_warnings(new_plan)
 
     # Commit final origins from trajectories
     for d in droplets:
         t = trajs.get(d.id, [])
         if t:
             d.origin_corner = t[-1]
+
+    # Source droplets remain in the registry as lineage/history, but are no
+    # longer live planning objects once the product is formed.  The previous
+    # implementation left ``active=True`` on them, which made status and scene
+    # consumers report the consumed sources as live droplets even though the
+    # plan's active IDs had already switched to the merged product.
+    for d in droplets:
+        if d.id in merging_ids and d.id != merged_id_future:
+            d.active = False
+            d.verified = None
+    merged_droplet.active = True
 
     # If hold_final_position flag is set, activate merged footprint in all frames to prevent liquid escape
     if hold_final_position:
