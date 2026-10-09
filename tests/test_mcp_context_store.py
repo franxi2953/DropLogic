@@ -85,7 +85,8 @@ class GuideContextSelectionTests(unittest.TestCase):
 
         temperature_guide = store.read_text("agent-guide/11-temperature.md")["content"]
 
-        self.assertIn("Use `start_melting_curve_capture` instead.", temperature_guide)
+        self.assertIn("Use `start_melting_curve_capture` for a temperature sweep", temperature_guide)
+        self.assertIn("`start_time_series_capture` for periodic incubation images", temperature_guide)
         self.assertNotIn("dry", temperature_guide.lower())
         self.assertNotIn("simulat", temperature_guide.lower())
 

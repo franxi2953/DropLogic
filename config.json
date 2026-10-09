@@ -99,15 +99,45 @@
     "presets": {
         "electrode_matrix": {
             "RunVoltage": {
-                "values": [60, 55, 0, 0, 55, 55, 55, 55, 55],
+                "values": [
+                    60,
+                    55,
+                    0,
+                    0,
+                    55,
+                    55,
+                    55,
+                    55,
+                    55
+                ],
                 "notes": "Normal matrix operation and restoration after verification."
             },
             "StillVoltage": {
-                "values": [40, 40, 0, 0, 0, 0, 0, 0, 0],
+                "values": [
+                    40,
+                    40,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                ],
                 "notes": "Whole-board holding profile for long stationary incubations; restore RunVoltage before droplet movement."
             },
             "VerifyVoltage": {
-                "values": [20, 20, 0, 0, 0, 0, 0, 0, 0],
+                "values": [
+                    20,
+                    20,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                ],
                 "notes": "Brief whole-board profile used while verify_droplets captures stationary images; restore the prior profile afterwards."
             }
         },
@@ -180,8 +210,8 @@
         "initial_voltages": [
             60,
             55,
-            0,
-            0,
+            55,
+            55,
             55,
             55,
             55,

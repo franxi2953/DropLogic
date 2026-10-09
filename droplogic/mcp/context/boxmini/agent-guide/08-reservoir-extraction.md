@@ -1,6 +1,6 @@
 ## Reservoir Extraction
 Choose mode from user intent/liquid behavior:
-- `split_mode="1to2"` with `halo_size=2`: the default for normal extraction, including different sizes and precise products. It is preferred for one or a few products, different sizes, and precise extraction. Calculate the required contribution and pass `split_size` for one suitably sized product per reservoir for a planned mixture, then merge the products. Omit `split_size` only when a one-electrode product is truly intended. Avoid extracting many small droplets from one reservoir just to merge them into its contribution later.
+- `split_mode="1to2"` with `halo_size=2`: the default for normal extraction, including different sizes and precise products. It is preferred for one or a few products, different sizes, and precise extraction. Calculate the required contribution and pass `split_size` for one suitably sized product per reservoir for a planned mixture, then merge the products. Omit `split_size` only when a one-electrode product is truly intended. Avoid extracting many small droplets from one reservoir just to merge them into its contribution later. Before extracting a narrow droplet, plan its next operation and staging position; keep it near that work and avoid a later long relocation by choosing the extraction order in advance.
 - `split_mode="linear"`: reserve for a genuinely large batch of independent, equal-size products when the sweep geometry fits safely; it is the preferred fast extraction for larger batches. Treat its output as candidates until each droplet is physically verified. Three products alone are not a reason to prefer linear.
 - `split_mode="1to3"`: fallback for geometry/liquids that still defeat `1to2`, or explicit user request.
 
@@ -15,7 +15,7 @@ Extraction workflow:
 4. Inspect the extraction tool's returned `ok`, `primitive_validation`, and embedded plan summary; if `planning_success=false`, do not execute. Do not call `plan_summary()` again unless required plan evidence is missing or ambiguous. Change direction, use a larger reservoir, or adjust/increase the stagger/spacing. On BoxMini hardware, do not make a failed linear extraction fit by reducing row/column spacing below the droplet-scaled safe minimum.
 5. Execute the segment with `execute_segment_to_breakpoint(frame_number=null)`.
 6. Wait for terminal execution evidence using the Harness/MCP wait contract in shard 06.
-7. Verify extracted droplets before routing unless the user explicitly requested unattended execution.
+7. Verify extracted droplets before routing. Unattended execution still includes automatic MCP verification and documented recovery.
 
 Extraction geometry:
 - Prefer a purely vertical or purely horizontal extraction sweep; single-axis separation is usually more stable. If the final destination needs both row and column displacement, finish extraction and verification first, then use two separate cardinal routing legs with a checkpoint between them. Never use diagonal interpolation.

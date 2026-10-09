@@ -4,18 +4,19 @@ Planning cadence belongs to shard 06; extraction-specific parameters belong to s
 
 Distance and workspace policy:
 - Keep targets and routes away from cartridge borders whenever possible, while respecting injection, waste, and explicit edge operations. Use inward parking with enough room for the entire droplet footprint, vital space, and turns.
-- Minimize travelled distance globally and per droplet. Prefer the closest legal target and reuse the current workspace when it satisfies the protocol; avoid needless out-and-back moves or rearrangements for visual symmetry.
+- Minimize travelled distance globally and per droplet. Before relocating a batch, compare nearby legal target assignments by total and maximum travel, prioritizing narrow droplets. Reuse the current workspace when it satisfies the protocol; avoid needless out-and-back moves or rearrangements for visual symmetry.
+- Plan the complete protocol before extracting narrow droplets (`1x1`, `1xN`, or `Nx1`). Keep small droplets near their next operation and minimize their total travel; choose extraction and staging order so they do not need a later long relocation.
 - A stable merged or mixed droplet with more than one and fewer than twenty electrodes is often easier to route as one body. Prefer moving that large product directly over routing multiple small droplets and mixing them later when the protocol permits.
 
 Target and batch discipline:
 - `plan_move` plans every active droplet whose target differs from its current position, not only droplets named in the latest update. Before each batch, reset non-batch targets to their current positions or include those droplets deliberately.
 - `update_droplet_target(s)` validates the proposed final layout and current-space reservations before mutating targets. If `target_validation.ok=false`, do not call `plan_move`; use `suggested_targets` when present or choose explicit parking/intermediate targets.
 - Treat `pending_targets_not_in_request` as evidence that an older target will still move. Resolve it before planning.
-- After planning or execution, `targets_reached` is authoritative only for the ids it lists. Do not credit unreported droplets with reaching their targets.
+- `plan.targets_reached` describes the planned endpoint, not physical arrival. Check applied positions and any required visual verification before crediting a droplet with reaching its target.
 - Minimize total motion and unnecessary direction changes. For footprints larger than `3 x 3`, prefer movement perpendicular to the wider leading edge: move a wider-than-tall footprint vertically and a taller-than-wide footprint horizontally when routing constraints allow. Avoid diagonal-like alternation and repeated turns.
 
 Collisions and staged routing:
-- `plan_move` rejects long routes per narrow droplet (`height == 1` or `width == 1`). Follow shard 06: short cardinal segments, `transport_checkpoint_schedule()` (four steps by default), execute, then verify. Only an operator-approved `force_long_move=true` overrides the gate; checkpoints still apply.
+- `plan_move` rejects long routes per narrow droplet (`height == 1` or `width == 1`). Follow shard 06: short cardinal segments, `transport_checkpoint_schedule()` (four steps by default), execute, then verify. `force_long_move` defaults to `false` and is a last-resort, operator-approved override only; it never replaces the checkpoint schedule or per-checkpoint verification.
 - SIPP reserves every active droplet's current/initial footprint. It cannot assume one droplet may enter another active start footprint merely because that blocker will leave later in the same call.
 - For swaps, crossings, reordering, or a target/vital space overlapping another current footprint, first move blockers to an intermediate parking position, execute and inspect that segment, then route to final targets in later batches.
 - Crossing tests need staging lanes/parking before the center and may require multiple executed segments.

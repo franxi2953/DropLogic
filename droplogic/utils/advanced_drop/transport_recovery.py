@@ -17,6 +17,24 @@ def record_transport_verification(advanced, index, source, positions, droplets, 
     """Persist previous/current confirmed boundaries in the existing plan snapshot."""
     plan = getattr(advanced, "plan", None)
     executor = getattr(advanced, "executor", None)
+    applied_plan = getattr(executor, "last_applied_frame_plan", None)
+    applied_index = getattr(executor, "last_applied_frame_index", None)
+    by_id = {int(d.id): d for d in droplets}
+    # Keep the latest camera outcome per droplet, independently of recovery's
+    # last batch. Verifying another droplet must not resurrect an older pass.
+    if applied_plan is not None and applied_index is not None:
+        evidence_state = copy.deepcopy(getattr(applied_plan, "transport_checkpoints", {}) or {})
+        observations = evidence_state.setdefault("observations", {})
+        for did, value in results.items():
+            did = int(did)
+            if did in positions and did in by_id:
+                observations[str(did)] = {
+                    "result": value, "frame_index": applied_index,
+                    "position": list(positions[did]),
+                    "shape": [list(cell) for cell in sorted(by_id[did].shape)],
+                    "position_source": source, "simulated": bool(simulated),
+                }
+        applied_plan.transport_checkpoints = evidence_state
     if plan is None:
         return
     # Explicit/historical camera searches are useful but not transport boundaries.
@@ -27,12 +45,12 @@ def record_transport_verification(advanced, index, source, positions, droplets, 
         return
     state = copy.deepcopy(getattr(plan, "transport_checkpoints", {}) or {})
     confirmed = state.setdefault("confirmed", {})
-    by_id = {int(d.id): d for d in droplets}
     previous = {str(did): copy.deepcopy(confirmed.get(str(did))) for did in positions}
     batch = {
         "frame_idx": index, "frame_signature": _signature(plan, index),
         "results": {str(did): value for did, value in results.items()},
         "positions": {str(did): list(pos) for did, pos in positions.items()},
+        "shapes": {str(did): [list(cell) for cell in sorted(by_id[int(did)].shape)] for did in positions},
         "previous": previous, "simulated": bool(simulated), "recovered": False,
     }
     for did, value in results.items():

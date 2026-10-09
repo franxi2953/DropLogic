@@ -1,4 +1,5 @@
 ## Faults And Safety Stops
+Use this shard only after an actual safety, hardware, or validation fault. Normal lifecycle and planning rules belong to shards 03 and 06.
 - Use `emergency_stop()` for urgent hardware stop/deactivation situations.
 - Do not continue after a visual/vision mismatch without correction or user confirmation.
 - Do not restart or reinitialize real hardware automatically after a fault.

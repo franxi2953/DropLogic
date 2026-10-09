@@ -13,6 +13,7 @@ from droplogic.mcp.runtime import DropLogicMCPError, DropLogicMCPRuntime
 from droplogic.utils.advanced_drop import AdvancedDrop
 from droplogic.utils.advanced_drop.common import (
     DropletPlan,
+    DropletList,
     check_vital_space_conflict,
     create_droplet,
     get_droplet_positions,
@@ -543,6 +544,66 @@ class MergeRegressionTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "droplet_ids cannot be empty"):
             merge(droplets, MATRIX, [1], 1)
+
+    def test_existing_merge_target_is_not_recorded_as_its_own_parent(self):
+        source = make_droplet(17, (20, 20), {(0, 0)}, vital_space=0)
+        target = make_droplet(5, (30, 30), {(0, 0)}, vital_space=0)
+        system = SimpleNamespace(
+            logger=SimpleNamespace(debug=lambda *args, **kwargs: None,
+                                   warning=lambda *args, **kwargs: None),
+            state={"electrode_matrix": {"matrix": MATRIX.copy()}},
+        )
+        advanced = AdvancedDrop.__new__(AdvancedDrop)
+        advanced.system = system
+        advanced.plan = make_plan([source, target], active_ids=[17, 5])
+        advanced.droplets = DropletList(system, advanced)
+        advanced.droplets.extend([source, target])
+        advanced.extend_plan = lambda _existing, new, **_kwargs: new
+        new_plan = make_plan([source, target], active_ids=[5])
+        with patch("droplogic.utils.advanced_drop.merge",
+                   return_value=([source, target], new_plan)):
+            merged_id = advanced.merge([17], 5)
+        self.assertEqual(merged_id, 5)
+        self.assertEqual(advanced.droplets.get_droplet(5).parent_ids, [17])
+
+    def test_merge_marks_sources_historical_and_keeps_object_paths(self):
+        droplets = [
+            make_droplet(1, (10, 10), {(0, 0)}, vital_space=1),
+            make_droplet(2, (10, 20), {(0, 0)}, vital_space=1),
+        ]
+
+        updated, new_plan = merge(droplets, MATRIX, [1, 2], (20, 20))
+
+        merged = next(droplet for droplet in updated if droplet.id == 3)
+        self.assertFalse(next(droplet for droplet in updated if droplet.id == 1).active)
+        self.assertFalse(next(droplet for droplet in updated if droplet.id == 2).active)
+        self.assertTrue(merged.active)
+        self.assertEqual(new_plan.active_droplets_per_frame[-1], [3])
+        self.assertEqual(set(new_plan.droplet_shapes), {1, 2, 3})
+        self.assertGreater(len(set(new_plan.droplet_trajectories[1])), 1)
+        self.assertGreater(len(set(new_plan.droplet_trajectories[2])), 1)
+        self.assertEqual(new_plan.droplet_trajectories[3][-1], merged.origin_corner)
+
+    def test_merge_into_existing_marks_only_joiners_historical(self):
+        droplets = [
+            make_droplet(1, (10, 10), {(0, 0)}, vital_space=1),
+            make_droplet(2, (10, 20), {(0, 0)}, vital_space=1),
+            make_droplet(3, (20, 20), {(0, 0)}, vital_space=1),
+        ]
+
+        updated, new_plan = merge(droplets, MATRIX, [1, 2], 3)
+
+        self.assertFalse(next(droplet for droplet in updated if droplet.id == 1).active)
+        self.assertFalse(next(droplet for droplet in updated if droplet.id == 2).active)
+        self.assertTrue(next(droplet for droplet in updated if droplet.id == 3).active)
+        merged = next(droplet for droplet in updated if droplet.id == 3)
+        self.assertEqual(merged.parent_ids, [1, 2])
+        self.assertNotIn(3, merged.parent_ids)
+        self.assertEqual(new_plan.active_droplets_per_frame[-1], [3])
+        self.assertIn(1, new_plan.droplet_shapes)
+        self.assertIn(2, new_plan.droplet_shapes)
+        self.assertIn(3, new_plan.droplet_shapes)
+
 
     def test_core_merge_validation_suggests_staging_blocker(self):
         droplets = [
@@ -2086,6 +2147,22 @@ class DeleteDropletRegressionTests(unittest.TestCase):
         self.assertEqual("DNA in TE", restored.description)
         self.assertEqual([], restored.parent_ids)
 
+    def test_checkpoint_restore_filters_legacy_self_parent(self):
+        from droplogic.utils.advanced_drop.checkpoint import droplet_from_data
+
+        restored = droplet_from_data({
+            "id": 5,
+            "shape": [[0, 0]],
+            "origin_corner": [10, 10],
+            "target_corner": [10, 10],
+            "parent": 5,
+            "parent_ids": [17, 5],
+            "verified": None,
+            "active": True,
+        })
+        self.assertIsNone(restored.parent)
+        self.assertEqual([17], restored.parent_ids)
+
 
 class AdvancedDropPlanEditingRegressionTests(unittest.TestCase):
     class FakeExecutor:
@@ -2330,6 +2407,96 @@ class BrightfieldPresetRuntimeTests(unittest.TestCase):
 
 
 class MeltingCurveCaptureRuntimeTests(unittest.TestCase):
+    def test_long_single_step_rejects_telemetry_as_photo_schedule(self):
+        runtime = DropLogicMCPRuntime()
+        runtime.system = SimpleNamespace()
+
+        with self.assertRaisesRegex(
+            DropLogicMCPError,
+            "sample_interval_seconds controls temperature telemetry only",
+        ):
+            runtime.start_melting_curve_capture(
+                temperature_steps=[{"target_c": 35, "hold_seconds": 21600}],
+                sample_interval_seconds=300,
+                capture_mode="whole_chip_camera",
+            )
+
+    def test_time_series_schedule_makes_photo_interval_explicit(self):
+        steps = DropLogicMCPRuntime._build_time_series_steps(
+            target_c=35,
+            duration_seconds=650,
+            interval_seconds=300,
+            initial_capture=True,
+            final_capture=True,
+            temperature_sample_interval_seconds=5,
+            max_temperature_samples=20,
+        )
+
+        self.assertEqual([step["scheduled_elapsed_seconds"] for step in steps], [0, 300, 600, 650])
+        self.assertEqual([step["hold_seconds"] for step in steps], [0, 300, 300, 50])
+        self.assertTrue(all(step["hold_policy"] == "timed_capture" for step in steps))
+        self.assertTrue(all(step["sample_interval_seconds"] == 5 for step in steps))
+
+    def test_time_series_tool_delegates_with_expected_capture_schedule(self):
+        runtime = DropLogicMCPRuntime()
+        runtime.system = SimpleNamespace()
+        captured = {}
+
+        def fake_start(**kwargs):
+            captured.update(kwargs)
+            return {"running": True, "protocol": kwargs["_protocol"]}
+
+        runtime.start_melting_curve_capture = fake_start
+        status = runtime.start_time_series_capture(
+            target_c=35,
+            duration_seconds=600,
+            interval_seconds=300,
+            capture_mode="whole_chip_camera",
+        )
+
+        self.assertEqual(status["protocol"], "time_series_capture")
+        self.assertEqual(len(captured["temperature_steps"]), 3)
+        self.assertEqual(captured["metadata"]["expected_capture_count"], 3)
+        self.assertEqual(captured["metadata"]["interval_seconds"], 300)
+        self.assertEqual(captured["_protocol"], "time_series_capture")
+
+    def test_time_series_status_counts_completed_capture_events(self):
+        runtime = DropLogicMCPRuntime()
+        runtime.system = SimpleNamespace()
+        runtime.set_execution_view_mode = lambda **_kwargs: {"ok": True}
+        runtime._temperature_hold_impl = lambda **kwargs: {
+            "ok": True,
+            "target_c": kwargs["target_c"],
+            "hold_seconds": kwargs["hold_seconds"],
+            "settled": True,
+            "final_temperature_c": kwargs["target_c"],
+            "samples": [],
+        }
+        runtime._capture_melting_curve_step = lambda step, _options, _hold, view_setup=None: {
+            "ok": True,
+            "path": f"step-{step['index']}.png",
+            "output_dir": "/tmp/time-series",
+            "metadata_path": "/tmp/time-series/status.json",
+            "temperature_label": f"{step['target_c']}C",
+            "capture_source": "test",
+        }
+
+        runtime.start_time_series_capture(
+            target_c=35,
+            duration_seconds=2,
+            interval_seconds=1,
+            capture_mode="whole_chip_camera",
+        )
+        runtime._melting_curve_thread.join(timeout=2.0)
+        status = runtime.time_series_capture_status()
+
+        self.assertTrue(status["completed"])
+        self.assertTrue(status["ok"])
+        self.assertEqual(status["protocol"], "time_series_capture")
+        self.assertEqual(status["expected_capture_count"], 3)
+        self.assertEqual(status["completed_capture_count"], 3)
+        self.assertEqual(status["last_result"]["scheduled_elapsed_seconds"], 2)
+
     def test_temperature_hold_timed_capture_reports_excursions(self):
         runtime = DropLogicMCPRuntime()
         runtime.system = SimpleNamespace(
@@ -2587,7 +2754,11 @@ class MeltingCurveCaptureRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(len(capture_calls), 3)
         self.assertEqual(status["completed_steps"], 3)
-        self.assertEqual(status["results"][-1]["capture"]["image_count"], 2)
+        self.assertEqual(status["expected_capture_count"], 3)
+        self.assertEqual(status["completed_capture_count"], 3)
+        self.assertEqual(status["last_result"]["capture"]["image_count"], 2)
+        self.assertEqual(status["result_count"], 3)
+        self.assertEqual(len(runtime._melting_curve_status["results"]), 3)
         self.assertIn("31C", status["path"])
 
 
