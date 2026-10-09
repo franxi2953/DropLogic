@@ -193,7 +193,8 @@ def test_warning_reaches_actual_mcp_plan_move_response():
     with pytest.raises(DropLogicMCPError, match='long route') as error:
         runtime.plan_move()
     assert error.value.payload['reason'] == 'long_narrow_move_requires_checkpoints'
-    assert error.value.payload['retry']['arguments']['force_long_move'] is True
+    assert 'arguments' not in error.value.payload['retry']
+    assert 'nearer cardinal' in error.value.payload['retry']['instruction']
 
 
 def test_real_background_move_exposes_warning_after_job_completion():

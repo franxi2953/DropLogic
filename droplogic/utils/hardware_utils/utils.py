@@ -13,6 +13,7 @@ import os
 
 DEFAULT_MICRONS_PER_PIXEL = 0.51413882
 DEFAULT_PIXELS_PER_MICRON = 1.94500000
+DEFAULT_DROPLET_GAP_MICRONS = 50
 
 
 PIXEL_CALIBRATIONS = {
@@ -278,20 +279,29 @@ def get_pixel_calibration_info(camera_model="AM16k", config_path=None):
     """
     return _get_pixel_calibration(camera_model, config_path=config_path)
 
-def pixels_to_volume_nl(pixel_area, height_microns=50, camera_model="AM16k", config_path=None):
+def pixels_to_volume_nl(pixel_area, height_microns=DEFAULT_DROPLET_GAP_MICRONS, camera_model="AM16k", config_path=None,
+                        *, microns_per_pixel=None):
     """
     Convert pixel area to volume in nanoliters (nL) assuming cylindrical droplets.
 
     Args:
-        pixel_area: Area in pixels from bounding box
+        pixel_area: Liquid area in pixels, or an explicitly labelled area estimate
         height_microns: Height of the droplet in microns (default: 50)
         camera_model: Camera model for pixel calibration (default: "AM16k")
         config_path: Optional config file containing calibration.pixel_calibration
+        microns_per_pixel: Explicit calibrated scale; bypasses config lookup when
+            the caller already has the selected system's loaded calibration
 
     Returns:
         Volume in nanoliters (nL)
     """
     import math
+
+    if microns_per_pixel is not None:
+        scale = float(microns_per_pixel)
+        if not math.isfinite(scale) or scale <= 0:
+            raise ValueError("microns_per_pixel must be finite and positive")
+        return float(pixel_area) * scale ** 2 * float(height_microns) / 1_000_000
 
     # Convert pixel area to physical area in microns²
     physical_area = (

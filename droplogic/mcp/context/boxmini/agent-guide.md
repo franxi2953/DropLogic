@@ -47,7 +47,7 @@ The Harness sends this file as the reusable stable contract. Selected shards are
 - `01-mission-tool-boundaries.md`: top-level MCP tools and unsafe/raw-tool limits.
 - `02-hardware-coordinates.md`: matrix, stage, and camera coordinate systems.
 - `03-startup-state-large-values.md`: startup, state refresh, and large-value handling.
-- `04-calibration-geometry.md`: calibration and geometry helpers.
+- `04-calibration-geometry.md`: coordinate calibration, visible-droplet volume estimates, calibration prerequisites and measurement limits.
 - `05-visualizers-cockpit-stage.md`: visualizers, cockpit behavior, and stage presets.
 - `06-planning-execution-rhythm.md`: planning, execution, waits, and breakpoints.
 - `07-droplets-reservoirs-injection.md`: droplets, reservoirs, injection, and sizing.

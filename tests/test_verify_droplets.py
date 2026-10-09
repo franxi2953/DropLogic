@@ -130,6 +130,20 @@ def test_explicit_target_subset(advanced):
     assert advanced.validator.validate_positions.call_args.args == ({7: (60, 61)},)
 
 
+def test_explicit_verification_keeps_result_shape_and_acquisition_scope(advanced):
+    advanced.validator.validate_positions.return_value = ({7: False}, {7: "photo.jpg"})
+    advanced.verify_droplets(expected_positions={"7": [10, 11]})
+    context = advanced.last_verification_context
+    assert context["frame_idx"] is None
+    evidence = advanced.executor.last_applied_frame_plan.transport_checkpoints["observations"]["7"]
+    assert evidence["frame_index"] == 1
+    assert evidence["result"] is False
+    assert evidence["shape"] == [[0, 0], [0, 1], [1, 0], [1, 1]]
+    view = runtime_for(advanced)._executed_droplet_state(advanced)
+    assert view["droplets"][0]["verified_at_executed_position"] is False
+    assert view["droplets"][0]["last_verification"]["position_source"] == "explicit_positions"
+
+
 @pytest.mark.parametrize("failure", [False, True])
 def test_shared_vision_pipeline_restores_settings_and_forwards_shape(failure):
     v = DropletPositionValidator.__new__(DropletPositionValidator)

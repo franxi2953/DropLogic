@@ -712,6 +712,39 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         return result
 
     @mcp.tool()
+    def measure_droplet_volumes(
+        droplet_id: Optional[int] = None,
+        gap_height_microns: Optional[float] = None,
+        camera_model: Optional[str] = None,
+        confidence_threshold: float = 0.5,
+        max_detections: int = 20,
+        output_dir: Optional[str] = None,
+    ) -> Any:
+        """Estimate volumes in nL of all droplets in a fresh brightfield image.
+
+        Omit droplet_id for the current microscope field, or pass an active ID
+        to center on its last executed footprint. Uses loaded camera pixel
+        calibration and a 50 um gap (confirmed for the lab cartridge). Override
+        via gap_height_microns or calibration.droplet_volume.gap_height_microns
+        for a different cartridge; returns the calibration/source used.
+        Returns candidates sorted by distance from
+        image center; detection IDs are not registered droplet IDs. Check the
+        annotated image before choosing a candidate. Edge-clipped/uncertain
+        candidates have no valid volume. Detection-only models estimate an
+        ellipse; these are estimates, not validated direct volumetry.
+        Saves complete metadata and images; the annotated image uses an MCP
+        image block. Does not move liquid, change voltage or mark it verified.
+        """
+        result = _runtime_call(
+            runtime.measure_droplet_volumes, droplet_id=droplet_id,
+            gap_height_microns=gap_height_microns, camera_model=camera_model,
+            confidence_threshold=confidence_threshold,
+            max_detections=max_detections, output_dir=output_dir,
+        )
+        paths = [result.get("annotated_image_path") or result.get("raw_image_path")]
+        return image_result_for_mcp(result, paths=paths)
+
+    @mcp.tool()
     def temperature_hold(
         target_c: float,
         hold_seconds: float,
@@ -1082,7 +1115,11 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         force_long_move: bool = False,
         options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Plan movement; reject long one-electrode-wide routes unless explicitly forced."""
+        """Plan movement. Long narrow-droplet routes need short checkpointed segments and visual verification.
+
+        force_long_move defaults to false. Use it only as a last resort with
+        explicit operator approval of the risk; checkpoints still apply.
+        """
         return _runtime_call(
             runtime.plan_move,
             mode=mode,

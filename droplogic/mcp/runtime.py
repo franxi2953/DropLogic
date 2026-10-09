@@ -21,6 +21,7 @@ import time
 import urllib.parse
 import uuid
 from dataclasses import asdict, is_dataclass
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -48,8 +49,14 @@ from droplogic.utils.advanced_drop.experiment_state import (
 )
 from droplogic.utils.drop_vision.imaging_capture import (
     capture_channel_frame,
+    move_stage_for_capture,
     snapshot_capture_settings,
 )
+from droplogic.utils.drop_vision.droplet_volume import (
+    measure_visible_droplets,
+    positive_number,
+)
+from droplogic.utils.hardware_utils.utils import DEFAULT_DROPLET_GAP_MICRONS
 from droplogic.utils.window_manager import get_window_status
 
 
@@ -1450,7 +1457,120 @@ class DropLogicMCPRuntime:
             status["droplets"] = self._compact_droplets_status(droplet_summary)
             status["visualizers"] = self._compact_visualizer_status(visualizer_status)
             status.pop("last_visualizer_prepare_result", None)
+        status["state_views"] = self._state_views_from_status(status)
+        if system is not None and hasattr(system, "advanced_drop"):
+            status["state_views"]["executed"] = self._executed_droplet_state(system.advanced_drop)
         return status
+
+    def _executed_droplet_state(self, advanced_drop: Any) -> Dict[str, Any]:
+        """Describe applied footprints, never the registry's future plan state.
+
+        Applied positions are the digital twin's predictions. Camera evidence
+        is separate and scoped to the position/shape where it was acquired.
+        """
+        executor = getattr(advanced_drop, "executor", None)
+        with getattr(executor, "execution_lock", None) or nullcontext():
+            index = getattr(executor, "last_applied_frame_index", None)
+            applied_plan = getattr(executor, "last_applied_frame_plan", None)
+            snapshot = getattr(executor, "last_applied_frame_droplets", None)
+            active_ids = getattr(executor, "last_applied_frame_active_droplet_ids", None)
+            view = {
+                "source": "executor.last_applied_frame",
+                "position_semantics": "applied_plan_prediction_not_camera_detection",
+                "frame_index": index,
+                "active_droplet_ids": self.to_jsonable(active_ids),
+                "droplets": [],
+                "inventory_available": index is not None and applied_plan is not None and snapshot is not None,
+            }
+            if not view["inventory_available"]:
+                return view
+            scenes = self._execution_scene_droplets(
+                advanced_drop, applied_plan, index, True, 0, 0, False, False,
+                frame_matrix=getattr(executor, "last_applied_frame_matrix", None),
+                current_event=self._execution_scene_current_event(applied_plan, index),
+                droplet_snapshot=snapshot,
+            )
+            by_id = {int(d.id): d for d in snapshot}
+            planned = getattr(advanced_drop, "plan", None)
+            planned_paths = getattr(planned, "droplet_trajectories", {}) or {}
+            planned_active = getattr(planned, "active_droplets_per_frame", []) or []
+            final_ids = set(planned_active[-1]) if planned_active else set()
+            checkpoints = getattr(applied_plan, "transport_checkpoints", {}) or {}
+            batch = checkpoints.get("last_verification") or {}
+            for scene in scenes:
+                did = scene["id"]
+                if active_ids is not None and did not in active_ids:
+                    continue
+                applied_path = self._execution_scene_trajectory(getattr(applied_plan, "droplet_trajectories", {}) or {}, did)
+                if index >= len(applied_path) or applied_path[index] is None:
+                    continue
+                record = {
+                    "id": did, "active": True,
+                    "executed_position": scene["position"],
+                    "shape": scene["shape"], "shape_size": scene["shape_size"],
+                    "planned_target": self._execution_scene_target(
+                        self._execution_scene_trajectory(planned_paths, did), None),
+                    "planned_active": did in final_ids,
+                    "verified_at_executed_position": None,
+                }
+                droplet = by_id[did]
+                for key in ("name", "description", "parent", "parent_ids", "vital_space"):
+                    value = getattr(droplet, key, None)
+                    if value is not None:
+                        record[key] = self.to_jsonable(value)
+                key = str(did)
+                confirmed = (checkpoints.get("confirmed") or {}).get(key) or {}
+                observation = (checkpoints.get("observations") or {}).get(key)
+                if observation is not None:
+                    evidence = dict(observation)
+                elif key in (batch.get("results") or {}):
+                    evidence = {
+                        "result": batch["results"][key],
+                        "frame_index": batch.get("frame_idx"),
+                        "position": (batch.get("positions") or {}).get(key),
+                        "shape": (batch.get("shapes") or {}).get(key),
+                        "simulated": bool(batch.get("simulated")),
+                    }
+                    if evidence["shape"] is None and confirmed.get("frame_idx") == evidence["frame_index"]:
+                        evidence["shape"] = confirmed.get("shape")
+                elif confirmed:
+                    evidence = {
+                        "result": True, "frame_index": confirmed.get("frame_idx"),
+                        "position": confirmed.get("position"), "shape": confirmed.get("shape"),
+                        "simulated": bool(confirmed.get("simulated")),
+                    }
+                else:
+                    evidence = None
+                if evidence is not None:
+                    evidence = self.to_jsonable(evidence)
+                    verified_index = evidence["frame_index"]
+                    unchanged_since_verification = (
+                        isinstance(verified_index, int) and 0 <= verified_index <= index
+                        and all(point is not None and list(point) == evidence["position"]
+                                for point in applied_path[verified_index:index + 1]))
+                    verification_still_current = (
+                        verified_index == index or
+                        (evidence["result"] is not None and getattr(droplet, "verified", None) is evidence["result"]))
+                    evidence["matches_executed_state"] = (
+                        unchanged_since_verification
+                        and verification_still_current
+                        and evidence["position"] == record["executed_position"]
+                        and evidence["shape"] == record["shape"])
+                    record["last_verification"] = evidence
+                    if evidence["matches_executed_state"] and not evidence["simulated"]:
+                        record["verified_at_executed_position"] = evidence["result"]
+                    evidence.pop("shape", None)
+                shape = record["shape"]
+                if shape:
+                    record["height"] = max(row for row, _ in shape) - min(row for row, _ in shape) + 1
+                    record["width"] = max(col for _, col in shape) - min(col for _, col in shape) + 1
+                if len(shape) > 64:
+                    record.pop("shape")
+                view["droplets"].append(record)
+            if active_ids is not None:
+                found = {d["id"] for d in view["droplets"]}
+                view["inventory_omitted_ids"] = [did for did in active_ids if did not in found]
+            return view
 
     def _compact_hardware_queue_status(self, queues: Any) -> Dict[str, Any]:
         priority_names = {"CRITICAL", "HIGH", "MEDIUM", "LOW"}
@@ -2143,7 +2263,10 @@ class DropLogicMCPRuntime:
             summary["plan"] = self._compact_plan_for_status_summary(status.get("plan"))
         if include_droplets:
             summary["droplets"] = self._compact_droplets_for_status_summary(status.get("droplets"))
-        summary["state_views"] = self._state_views_from_status(status, include_droplets=include_droplets)
+        summary["state_views"] = copy.deepcopy(status["state_views"])
+        if not include_droplets:
+            summary["state_views"]["executed"].pop("droplets", None)
+            summary["state_views"]["registered"].pop("details_ref", None)
         if include_visualizers:
             summary["visualizers"] = status.get("visualizers")
 
@@ -2691,6 +2814,7 @@ class DropLogicMCPRuntime:
                     "light_off",
                     "configure_microscope_imaging",
                     "capture_droplet_images",
+                    "measure_droplet_volumes",
                     "start_melting_curve_capture",
                     "start_time_series_capture",
                     "melting_curve_capture_status",
@@ -2822,6 +2946,7 @@ class DropLogicMCPRuntime:
             "imaging_tools": [
                 "configure_microscope_imaging",
                 "capture_droplet_images",
+                "measure_droplet_volumes",
                 "start_melting_curve_capture",
                 "start_time_series_capture",
                 "melting_curve_capture_status",
@@ -4014,6 +4139,187 @@ class DropLogicMCPRuntime:
             json.dump(payload, handle, indent=2, default=str)
         payload["metadata_path"] = metadata_path
         return payload
+
+    def measure_droplet_volumes(
+        self,
+        droplet_id: Optional[int] = None,
+        gap_height_microns: Optional[float] = None,
+        camera_model: Optional[str] = None,
+        confidence_threshold: float = 0.5,
+        max_detections: int = 20,
+        output_dir: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Acquire brightfield and estimate every visible droplet's volume in nL.
+
+        Detection IDs belong to this image only. Centering on a registered ID
+        does not identify the liquid or change its verification/plan state.
+        """
+        system = self.require_system()
+        calibration = (system.state or {}).get("calibration", {})
+        volume_config = calibration.get("droplet_volume", {})
+        pixel_config = calibration.get("pixel_calibration", {})
+        camera_model = camera_model or volume_config.get("camera_model")
+        if not camera_model and len(pixel_config) == 1:
+            camera_model = next(iter(pixel_config))
+        configured_gap = volume_config.get("gap_height_microns")
+        gap_source = ("argument" if gap_height_microns is not None else
+                      "loaded_calibration" if configured_gap is not None else
+                      "converter_default_50um")
+        try:
+            gap = positive_number(
+                gap_height_microns if gap_height_microns is not None
+                else configured_gap if configured_gap is not None
+                else DEFAULT_DROPLET_GAP_MICRONS, "gap_height_microns",
+            )
+            scale = positive_number(
+                pixel_config.get(camera_model, {}).get("microns_per_pixel"),
+                "microns_per_pixel",
+            )
+            threshold = positive_number(confidence_threshold, "confidence_threshold")
+            if not 0.5 <= threshold <= 1:
+                raise ValueError("confidence_threshold must be between 0.5 and 1")
+            if isinstance(max_detections, bool) or not isinstance(max_detections, int) or not 1 <= max_detections <= 100:
+                raise ValueError("max_detections must be an integer from 1 to 100")
+            if droplet_id is not None and (isinstance(droplet_id, bool) or not isinstance(droplet_id, int)):
+                raise ValueError("droplet_id must be an integer")
+        except ValueError as exc:
+            raise DropLogicMCPError(
+                f"Cannot measure droplet volumes: {exc}. Confirm the cartridge gap "
+                "in calibration.droplet_volume.gap_height_microns or pass it explicitly; "
+                "select the calibrated camera_model from calibration.pixel_calibration. "
+                "No hardware action was taken."
+            ) from exc
+
+        advanced = self.require_advanced_drop()
+        executor = getattr(advanced, "executor", None)
+        with self._lock, self._temperature_routine_lock, self._melting_curve_lock, \
+                (getattr(executor, "execution_lock", None) or nullcontext()):
+            if getattr(getattr(executor, "state", None), "is_executing", False):
+                raise DropLogicMCPError("Pause execution at a breakpoint before measuring volumes.")
+            for thread in (self._melting_curve_thread, self._temperature_routine_thread):
+                if thread is not None and thread.is_alive():
+                    raise DropLogicMCPError("Wait for the active thermal/capture routine before measuring volumes.")
+
+            # Resolve an applied footprint, never a planner's future origin/shape.
+            target = None
+            position_context = None
+            if droplet_id is not None:
+                try:
+                    frame_idx, source, positions, droplets = advanced._resolve_verification_targets(
+                        droplet_ids=[droplet_id]
+                    )
+                    droplet = next(d for d in droplets if d.id == droplet_id)
+                    row, col = positions[droplet_id]
+                    row += (min(p[0] for p in droplet.shape) + max(p[0] for p in droplet.shape)) / 2
+                    col += (min(p[1] for p in droplet.shape) + max(p[1] for p in droplet.shape)) / 2
+                    mapping = self._execution_scene_coordinate_mapping(system)
+                    if not mapping or "Z" not in mapping["chip_origin"]:
+                        raise ValueError("Loaded electrode-to-stage calibration is incomplete")
+                    target = {
+                        axis: int(mapping["chip_origin"][axis] + mapping["offset"].get(axis, 0)
+                                  + row * (mapping["inter_row"][i] if i < len(mapping["inter_row"]) else 0)
+                                  + col * (mapping["inter_column"][i] if i < len(mapping["inter_column"]) else 0))
+                        for i, axis in enumerate(("X", "Y", "Z"))
+                    }
+                    position_context = {"source": source, "frame_idx": frame_idx,
+                                        "expected_position": list(positions[droplet_id])}
+                except (ValueError, StopIteration) as exc:
+                    raise DropLogicMCPError(f"Cannot center for volume measurement: {exc}") from exc
+            else:
+                stage = getattr(system, "xy_stage", None)
+                if stage is None or not all(stage.is_motion_complete(axis) for axis in ("X", "Y", "Z")):
+                    raise DropLogicMCPError("Current microscope field is moving or has no stage readback.")
+                target = self._read_stage_position(stage)
+                if target is None or set(target) != {"X", "Y", "Z"}:
+                    raise DropLogicMCPError("Cannot confirm the current microscope position.")
+
+            profile = self._resolve_microscope_imaging_profile(channel="Brightfield")
+            directory = (self._resolve_capture_directory(output_dir, "droplet_volumes")
+                         if output_dir else self._new_capture_directory("droplet_volumes", "volume"))
+            os.makedirs(directory, exist_ok=True)
+            stem = "volume_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            raw_path = os.path.join(directory, stem + ".png")
+            annotated_path = os.path.join(directory, stem + "_annotated.png")
+            manifest_path = os.path.join(directory, stem + ".json")
+            saved = snapshot_capture_settings(system)["state"]
+            streamer = getattr(system, "streamer", None)
+            streamer_running = bool(streamer is not None and getattr(streamer, "running", False))
+            errors = []
+            evidence = {"profile": profile, "position_context": position_context}
+            summary = {"ok": False, "requested_droplet_id": droplet_id,
+                       "droplets": [], "detection_count": 0, "usable_count": 0,
+                       "recommended_detection_id": None,
+                       "calibration": {"camera_model": camera_model, "microns_per_pixel": scale,
+                                       "gap_height_microns": gap,
+                                       "gap_source": gap_source},
+                       "metadata_path": manifest_path}
+            try:
+                if streamer_running:
+                    stopped = self.stop_visualizer("streamer")
+                    if stopped.get("ok") is False or getattr(streamer, "running", False):
+                        raise RuntimeError("Could not stop streamer for fresh microscope acquisition")
+                evidence["stage_arrival"] = move_stage_for_capture(system, target)
+                acquisition = {}
+                frame = capture_channel_frame(
+                    system, channel="Brightfield", exposure_time=int(profile["exposure_time"]),
+                    gain=int(profile["gain"]), coaxial_intensity=int(profile["coaxial_intensity"]),
+                    ring_intensity=int(profile["ring_intensity"]), mode="brightfield",
+                    use_streamer=False, capture_metadata=acquisition,
+                )
+                evidence["acquisition"] = acquisition
+                evidence["settings_snapshot"] = snapshot_capture_settings(system)
+                if not cv2.imwrite(raw_path, frame):
+                    raise RuntimeError("Could not save raw volume measurement image")
+                summary["raw_image_path"] = raw_path
+                summary["measured_at"] = datetime.now().isoformat()
+                detector = getattr(getattr(advanced, "validator", None), "detector", None)
+                if detector is None:
+                    from droplogic.utils.drop_vision.droplet_detector import DropletDetector
+                    detector = DropletDetector()
+                detections = detector.detect(frame, confidence_threshold=threshold,
+                                             return_annotated=False, strict=True)
+                measured, annotated = measure_visible_droplets(frame, detections, scale, gap, threshold)
+                summary.update(measured)
+                if not cv2.imwrite(annotated_path, annotated):
+                    raise RuntimeError("Could not save annotated volume measurement image")
+                summary["annotated_image_path"] = annotated_path
+                summary["ok"] = True
+            except Exception as exc:
+                errors.append({"scope": "measurement", "error": str(exc)})
+            finally:
+                # Restore the prior microscope/light state on success and failure.
+                paths = {"channel": "microscope_settings.current_channel",
+                         "auto_exposure": "microscope_settings.auto_exposure",
+                         "exposure_time": "microscope_settings.exposure_time",
+                         "gain": "microscope_settings.gain",
+                         "coaxial_intensity": "light_settings.coaxial_intensity",
+                         "ring_intensity": "light_settings.ring_intensity",
+                         "light_on": "light_settings.light_on"}
+                for key, path in paths.items():
+                    if saved.get(key) is not None:
+                        try:
+                            if system.update_state(path, saved[key]) is False:
+                                raise RuntimeError(f"Restoration rejected for {path}")
+                        except Exception as exc:
+                            errors.append({"scope": "restore_settings", "error": str(exc)})
+                try:
+                    if not self._wait_for_hardware_queue_empty(timeout_seconds=10, poll_interval=0.05).get("ok"):
+                        raise RuntimeError("Restoration hardware queue failed or timed out")
+                except Exception as exc:
+                    errors.append({"scope": "restore_settings", "error": str(exc)})
+                if streamer_running:
+                    try:
+                        if self.start_visualizer("streamer").get("ok") is False:
+                            raise RuntimeError("Could not restart previous streamer")
+                    except Exception as exc:
+                        errors.append({"scope": "restore_streamer", "error": str(exc)})
+            summary["errors"] = errors
+            summary["ok"] = summary["ok"] and not errors
+            with open(manifest_path, "w", encoding="utf-8") as handle:
+                json.dump({**summary, "evidence": self.to_jsonable(evidence)}, handle, indent=2)
+            summary["droplets_omitted"] = max(0, len(summary["droplets"]) - max_detections)
+            summary["droplets"] = summary["droplets"][:max_detections]
+            return summary
 
     def temperature_hold(
         self,
@@ -6405,8 +6711,7 @@ class DropLogicMCPRuntime:
                             "retry": {
                                 "allowed": True,
                                 "tool": "plan_move",
-                                "arguments": {**self.to_jsonable(arguments), "force_long_move": True},
-                                "instruction": "Prefer checkpointed cardinal segments and visual verification. Use force_long_move=true only as a last-resort, intentional operator-approved override.",
+                                "instruction": "Replan nearer cardinal destinations; execute and visually verify checkpointed segments before continuing.",
                             },
                         }
                         if rollback_on_invalid_plan:

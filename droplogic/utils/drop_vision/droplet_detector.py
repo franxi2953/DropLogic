@@ -26,6 +26,7 @@ class DetectionResult:
     class_ids: List[int]                                     # Class IDs (if multiple droplet types)
     class_names: List[str]                                   # Human-readable class names
     annotated_frame: Optional[np.ndarray] = None             # Frame with bounding boxes drawn
+    segmentation_polygons: Optional[List[np.ndarray]] = None # Optional full-resolution liquid outlines
 
 
 class DropletDetector:
@@ -98,10 +99,11 @@ class DropletDetector:
             logger.error(f"Failed to load model: {e}")
             return False
     
-    def detect(self, frame: np.ndarray, 
+    def detect(self, frame: np.ndarray,
                confidence_threshold: Optional[float] = None,
                return_annotated: bool = True,
-               debug: bool = False) -> DetectionResult:
+               debug: bool = False,
+               strict: bool = False) -> DetectionResult:
         """
         Detect droplets in a given frame.
         
@@ -110,15 +112,20 @@ class DropletDetector:
             confidence_threshold: Override default confidence threshold
             return_annotated: Whether to return frame with bounding boxes drawn
             debug: If True, ensures at least some fake detections are returned for testing
+            strict: Raise on unavailable model or inference failure instead of returning no detections
             
         Returns:
             DetectionResult containing bounding boxes, confidences, and optionally annotated frame
         """
         if not self._model_loaded:
+            if strict:
+                raise RuntimeError("Droplet detection model is unavailable")
             logger.error("Model not loaded. Call load_model() first.")
             return DetectionResult([], [], [], [])
         
         if frame is None or frame.size == 0:
+            if strict:
+                raise ValueError("Droplet detection requires a non-empty image")
             logger.warning("Empty or invalid frame provided")
             return DetectionResult([], [], [], [])
         
@@ -130,6 +137,7 @@ class DropletDetector:
             confidences = []
             class_ids = []
             class_names = []
+            segmentation_polygons = None
 
             # Run inference
             results = self.model.predict(
@@ -143,6 +151,9 @@ class DropletDetector:
             # Process results
             if results and len(results) > 0:
                 result = results[0]
+                masks = getattr(result, "masks", None)
+                if masks is not None:
+                    segmentation_polygons = [np.asarray(polygon) for polygon in masks.xy]
                 
                 if result.boxes is not None and len(result.boxes) > 0:
                     for box in result.boxes:
@@ -183,10 +194,13 @@ class DropletDetector:
                 confidences=confidences,
                 class_ids=class_ids,
                 class_names=class_names,
-                annotated_frame=annotated_frame
+                annotated_frame=annotated_frame,
+                segmentation_polygons=segmentation_polygons,
             )
             
         except Exception as e:
+            if strict:
+                raise RuntimeError(f"Droplet detection failed: {e}") from e
             logger.error(f"Error during detection: {e}")
             return DetectionResult([], [], [], [])
     

@@ -15,7 +15,7 @@ Extraction workflow:
 4. Inspect the extraction tool's returned `ok`, `primitive_validation`, and embedded plan summary; if `planning_success=false`, do not execute. Do not call `plan_summary()` again unless required plan evidence is missing or ambiguous. Change direction, use a larger reservoir, or adjust/increase the stagger/spacing. On BoxMini hardware, do not make a failed linear extraction fit by reducing row/column spacing below the droplet-scaled safe minimum.
 5. Execute the segment with `execute_segment_to_breakpoint(frame_number=null)`.
 6. Wait for terminal execution evidence using the Harness/MCP wait contract in shard 06.
-7. Verify extracted droplets before routing unless the user explicitly requested unattended execution.
+7. Verify extracted droplets before routing. Unattended execution still includes automatic MCP verification and documented recovery.
 
 Extraction geometry:
 - Prefer a purely vertical or purely horizontal extraction sweep; single-axis separation is usually more stable. If the final destination needs both row and column displacement, finish extraction and verification first, then use two separate cardinal routing legs with a checkpoint between them. Never use diagonal interpolation.

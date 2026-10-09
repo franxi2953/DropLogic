@@ -16,7 +16,7 @@ Load only the shards needed for the next action. The stable parent guide carries
 - `agent-guide/01-mission-tool-boundaries.md`: mission and top-level tool boundaries.
 - `agent-guide/02-hardware-coordinates.md`: matrix, stage, and camera coordinate systems.
 - `agent-guide/03-startup-state-large-values.md`: startup, state refresh, and large-value handling.
-- `agent-guide/04-calibration-geometry.md`: calibration and geometry helpers.
+- `agent-guide/04-calibration-geometry.md`: coordinate calibration, visible-droplet volumes, candidate selection and measurement limits.
 - `agent-guide/05-visualizers-cockpit-stage.md`: visualizers, cockpit behavior, and stage presets.
 - `agent-guide/06-planning-execution-rhythm.md`: segment planning, execution, waits, and breakpoints.
 - `agent-guide/07-droplets-reservoirs-injection.md`: droplets, reservoirs, injection, and reservoir sizing.
