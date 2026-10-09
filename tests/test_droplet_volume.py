@@ -134,6 +134,9 @@ def test_strict_detector_distinguishes_missing_model_and_failed_inference():
 
 @pytest.fixture
 def runtime_case(tmp_path, monkeypatch):
+    # On Windows the runtime constructor can open the native front-panel DLL
+    # even without a loaded system. These tests must never claim real hardware.
+    monkeypatch.setattr(DropLogicMCPRuntime, "_build_front_panel_service", lambda *_: None)
     runtime = DropLogicMCPRuntime(snapshots_dir=str(tmp_path / "snapshots"))
     runtime.capture_root = str(tmp_path)
     state = {
