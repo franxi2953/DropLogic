@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from io import TextIOWrapper
-from typing import Any, Callable, Dict, List, Optional, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar, Union
 
 
 _T = TypeVar("_T")
@@ -1134,13 +1134,13 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
     @mcp.tool()
     def plan_reservoir_extraction(
         reservoir_droplet_id: int,
-        split_mode: str = "linear",
+        split_mode: str = "1to2",
         steps: Optional[List[int]] = None,
-        split_size: Optional[Any] = None,
+        split_size: Optional[Union[Tuple[int, int], List[Tuple[int, int]]]] = None,
         split_anchor: str = "edge_center",
         split_offset: Optional[List[int]] = None,
         new_droplet_id: Optional[int] = None,
-        halo_size: int = 0,
+        halo_size: int = 2,
         separation_steps: int = 3,
         linear_drops_number: Optional[int] = None,
         linear_offset: Optional[int] = None,
@@ -1154,7 +1154,23 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         background: bool = False,
         options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Plan extraction from a reservoir; does not execute hardware."""
+        """Plan extraction from a reservoir; does not execute hardware.
+
+        Args:
+            reservoir_droplet_id: ID of the source reservoir.
+            split_mode: Extraction mode: ``1to2``, ``1to3``, or ``linear``.
+            steps: Row and column travel offsets for ``1to2`` or ``1to3``.
+            split_size: Requested product footprint. Use ``[height, width]``
+                for a rectangle, or ``[[row, col], ...]`` for an explicit
+                footprint using reservoir-relative coordinates. In ``1to2``,
+                this is the extracted product size, not the number of pieces
+                and not an argument to ``plan_isometric_split``.
+            split_anchor: Placement anchor for ``1to2`` extraction.
+            split_offset: Row and column adjustment for the extraction start.
+            new_droplet_id: Optional ID for the extracted product.
+            halo_size: Inactive halo around the product during ``1to2``.
+            separation_steps: Separation distance for ``1to3``.
+        """
         return _runtime_call(
             runtime.plan_reservoir_extraction,
             reservoir_droplet_id=reservoir_droplet_id,

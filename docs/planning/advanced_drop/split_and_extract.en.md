@@ -28,7 +28,11 @@ Arguments:
 - `reservoir_droplet_id`: ID of the reservoir droplet.
 - `split_mode`: `"1to2"`, `"1to3"`, or `"linear"`.
 - `steps`: displacement from reservoir corner for `"1to2"` and `"1to3"`.
-- `split_size`: extracted droplet shape or size.
+- `split_size`: extracted product footprint. Use `[height, width]` for a
+  rectangular footprint, or `[[row, col], ...]` for an explicit set of
+  reservoir-relative cells. The explicit-cell form is for `1to2`; do not pass
+  an electrode count such as `4`, and do not pass `split_size` to
+  `plan_isometric_split`.
 - `new_droplet_id`: optional first new ID. If omitted, IDs are generated.
 - `halo_size`: inactive halo around extracted droplet for `"1to2"`.
 - `separation_steps`: separation distance for `"1to3"`.
@@ -36,7 +40,10 @@ Arguments:
 
 `steps` are `(row_delta, col_delta)`. Negative row moves upward. Positive column moves rightward.
 
-For `"1to2"`, pass `split_size` as an explicit set of reservoir-relative coordinates when you want to extract from a specific region. For example, `{(2, 2), (2, 3), (3, 2), (3, 3)}` extracts the central `2x2` area of a `6x6` reservoir.
+For `"1to2"`, pass `[height, width]` for a rectangular product, or an
+explicit list of reservoir-relative coordinates when you need a specific
+region. For example, `[[2, 2], [2, 3], [3, 2], [3, 3]]` extracts the central
+`2x2` area of a `6x6` reservoir.
 
 ## `1to2`
 
