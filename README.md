@@ -54,32 +54,10 @@ pip install .
 
 ## Configuration Files
 
-Hardware settings and output destinations are configured separately:
-
-| File | Purpose | How it is used |
-| --- | --- | --- |
-| [`config.json`](config.json) | Hardware modules, calibration, voltage and imaging presets. | Loaded by default from the current working directory by Simulator, DMLite, BOXMini and MCP. |
-| `local_config.json` | Your machine-specific copy of `config.json`. | Copy the default file, edit your settings and pass its path explicitly. Ignored by Git. |
-| [`config.example.toml`](config.example.toml) | Example settings for capture, log and runtime destinations. | Optional template; it is not loaded automatically and does not replace the hardware JSON. |
-| `config.toml` | Your copy of the output-path template. | Load with `configure_output_paths(config_file="config.toml")`, `DROPLOGIC_OUTPUT_CONFIG`, or MCP's `--output-config`. Ignored by Git. |
-| `*.runtime-state.json` | Generated execution and recovery state. | Managed by the library, stored separately from stable configuration and ignored by Git. |
-
-For example, after copying `config.json` to `local_config.json` and optionally `config.example.toml` to `config.toml`:
-
-```python
-from droplogic import configure_output_paths
-from droplogic.hardware.simulator import Simulator
-
-# Optional: omit this line to use the default output directories.
-configure_output_paths(config_file="config.toml")
-system = Simulator(config_file="local_config.json")
-```
-
-Configure output paths before creating a system. Without output overrides, captures and logs are stored in the system Documents folder under `DropLogic/Runs/<run_id>/captures/` and `logs/`. Standalone Python processes generate their own run ID; Harness and its MCP child share the selected run. Explicitly configured roots are used as given, without appending another run folder.
-
-Runtime state stays beside the hardware JSON unless a root or runtime directory is explicitly configured. Keep private credentials and machine-specific settings in local files.
-
-See [hardware configuration](https://franxi2953.github.io/DropLogic/configuration/) and [output-path configuration](docs/output-paths.md) for details.
+| File | Purpose |
+| --- | --- |
+| [`config.json`](config.json) | Hardware parameters: device ports, default stage positions and travel limits, calibration, camera settings, and voltage presets. Loaded by default when creating a system. |
+| `config.toml` | Output folders and destinations for logs, captures, recordings, plans, and runtime files. Optional; load it with `configure_output_paths(config_file="config.toml")` or MCP's `--output-config`. |
 
 ## What DropLogic Provides
 
