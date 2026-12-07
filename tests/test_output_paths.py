@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import sys
 from unittest.mock import patch
 
 from droplogic import configure_output_paths, get_output_paths
@@ -19,9 +20,51 @@ class OutputPathsTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         for patcher in (patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith("DROPLOGIC_")}, clear=True),
                         patch.object(output_paths, "_overrides", {}),
-                        patch.object(output_paths, "_loaded_config", None)):
+                        patch.object(output_paths, "_loaded_config", None),
+                        patch.object(output_paths, "_default_run_id", None)):
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_default_run_groups_captures_and_logs_without_creating_directories(self):
+        documents = self.root / "Documentos"
+        with patch.object(output_paths, "user_documents_path", return_value=documents), \
+                patch.dict(os.environ, {"LOCALAPPDATA": str(self.root / "appdata")}):
+            paths = get_output_paths()
+            self.assertEqual(paths, get_output_paths())
+            self.assertEqual(paths["root"].parent, documents / "DropLogic/Runs")
+            self.assertRegex(paths["root"].name, r"^\d{8}T\d{6}Z_[0-9a-f]{8}$")
+            self.assertEqual(paths["captures"], paths["root"] / "captures")
+            self.assertEqual(paths["logs"], paths["root"] / "logs")
+            self.assertEqual(output_paths.default_log_file(), paths["logs"] / "droplogic_debug.log")
+            self.assertFalse(documents.exists())
+
+    def test_new_run_identity_uses_a_separate_directory(self):
+        with patch.object(output_paths, "user_documents_path", return_value=self.root):
+            first = get_output_paths()["root"]
+            output_paths._default_run_id = None
+            second = get_output_paths()["root"]
+        self.assertNotEqual(first, second)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux XDG documents configuration")
+    def test_default_run_respects_linux_documents_location(self):
+        documents = self.root / "Mis documentos"
+        (self.root / "user-dirs.dirs").write_text(f'XDG_DOCUMENTS_DIR="{documents}"\n')
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root)}):
+            # A desktop may also expose an explicit override in the environment.
+            os.environ.pop("XDG_DOCUMENTS_DIR", None)
+            paths = get_output_paths()
+        self.assertEqual(paths["root"].parent, documents / "DropLogic/Runs")
+
+    def test_explicit_destinations_take_priority_over_default_runs(self):
+        with patch.object(output_paths, "user_documents_path", return_value=self.root / "Documents"), \
+                patch.dict(os.environ, {"DROPLOGIC_LOG_DIR": str(self.root / "custom-logs")}):
+            paths = get_output_paths()
+            self.assertEqual(paths["logs"], self.root / "custom-logs")
+            self.assertEqual(paths["captures"], paths["root"] / "captures")
+            configured = configure_output_paths(root=self.root / "chosen-run")
+            self.assertEqual(configured["root"], self.root / "chosen-run")
+            self.assertEqual(configured["logs"], self.root / "chosen-run/logs")
+            self.assertEqual(configured["captures"], self.root / "chosen-run/captures")
 
     def test_toml_and_python_override_resolve_without_chdir(self):
         config = self.root / "config.toml"
@@ -106,6 +149,16 @@ class OutputPathsTests(unittest.TestCase):
         runtime.configure_run_output(str(self.root / "run-b/captures"), str(self.root / "run-b/logs"))
         self.assertEqual(Path(runtime._new_capture_directory("melting_curves")).parent,
                          self.root / "run-b/captures/melting_curves")
+
+    def test_run_switch_preserves_hardware_recovery_store(self):
+        from droplogic.mcp.runtime import DropLogicMCPRuntime
+        configure_output_paths(root=self.root / "run-a", runtime=self.root / "shared-runtime")
+        recovery_path = runtime_state_path(self.root / "config.json")
+        with patch.object(DropLogicMCPRuntime, "_build_front_panel_service", return_value=None):
+            runtime = DropLogicMCPRuntime()
+        runtime.configure_run_output(str(self.root / "run-b/captures"), str(self.root / "run-b/logs"))
+        self.assertEqual(get_output_paths()["root"], self.root / "run-b")
+        self.assertEqual(runtime_state_path(self.root / "config.json"), recovery_path)
 
 
 if __name__ == "__main__":

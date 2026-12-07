@@ -1,5 +1,27 @@
 # Configure generated output destinations
 
+By default, captures and logs share a run directory in your system's Documents folder:
+
+```text
+Documents/DropLogic/Runs/20261207T143000Z_a1b2c3d4/
+├── captures/
+└── logs/
+```
+
+Each Python process generates one identifier on its first output-path lookup and
+reuses it for subsequent outputs. The identifier combines a UTC timestamp and a
+random suffix. Looking up paths does not create directories; saving output does.
+Existing files from previous runs are not moved.
+
+The Documents folder is resolved with `platformdirs`: Windows uses the user's
+Documents location (including redirected folders), macOS normally uses
+`~/Documents`, and Linux respects XDG user-directory settings, including translated
+folder names. Without a configured Linux Documents directory, it uses `~/Documents`.
+Explicit roots or per-category paths override these defaults and are used as given;
+no `Runs/<id>` suffix is added to an explicitly configured root.
+
+When launched by DropLogic Harness, the selected Harness run supplies the shared root and run identity. Harness and the MCP child use the same `captures/` and `logs/` directories. Changing runs updates generated outputs without restarting hardware; explicitly configured hardware recovery storage remains shared.
+
 Configure once before creating a system or MCP runtime:
 
 ```python

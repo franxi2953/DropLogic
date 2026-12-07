@@ -412,8 +412,25 @@ class DropLogicMCPRuntime:
         """Switch generated files for the next MCP operation without touching hardware."""
         if not os.path.isabs(captures) or not os.path.isabs(logs):
             raise DropLogicMCPError("Run capture and log destinations must be absolute paths.")
-        from droplogic.output_paths import configure_output_paths
-        paths = configure_output_paths(captures=captures, logs=logs)
+        from droplogic import output_paths
+        from droplogic.output_paths import configure_output_paths, get_output_paths
+        # Harness switches the selected run without restarting physical hardware.
+        # Adopt its run root while keeping persistent hardware state in its
+        # original location; a new run must not create a new recovery store.
+        capture_parent = os.path.dirname(os.path.normpath(captures))
+        log_parent = os.path.dirname(os.path.normpath(logs))
+        managed_runtime = bool(
+            {"root", "runtime"} & output_paths._overrides.keys()
+            or os.environ.get("DROPLOGIC_OUTPUT_ROOT")
+            or os.environ.get("DROPLOGIC_RUNTIME_DIR")
+        )
+        if capture_parent == log_parent and managed_runtime:
+            paths = configure_output_paths(
+                root=capture_parent, captures=captures, logs=logs,
+                runtime=get_output_paths()["runtime"],
+            )
+        else:
+            paths = configure_output_paths(captures=captures, logs=logs)
         self.capture_root = str(paths["captures"])
         os.makedirs(self.capture_root, exist_ok=True)
         if not self._snapshots_dir_explicit:

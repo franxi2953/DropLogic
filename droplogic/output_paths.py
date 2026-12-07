@@ -6,16 +6,35 @@ objects keep their open files; changing destinations never moves old data.
 from __future__ import annotations
 
 import os
-import tempfile
+import re
 import threading
+import unicodedata
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
+
+from platformdirs import user_documents_path
 
 _lock = threading.RLock()
 _overrides = {}
 _loaded_config = None
+_default_run_id = None
 _CATEGORIES = {"root", "captures", "logs", "runtime"}
 _ENV = {"root": "DROPLOGIC_OUTPUT_ROOT", "captures": "DROPLOGIC_CAPTURE_ROOT",
         "logs": "DROPLOGIC_LOG_DIR", "runtime": "DROPLOGIC_RUNTIME_DIR"}
+
+
+def create_run_id(name=None):
+    """Create a filesystem-safe run identity shared by DropLogic and Harness."""
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    parts = [timestamp]
+    if name:
+        ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+        slug = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")[:48].rstrip("-")
+        if slug:
+            parts.append(slug)
+    parts.append(uuid.uuid4().hex[:8])
+    return "_".join(parts)
 
 
 def _absolute(value, base=None):
@@ -65,7 +84,7 @@ def configure_output_paths(config_file=None, *, root=None, captures=None, logs=N
 
 def get_output_paths():
     """Return effective absolute paths; does not create directories."""
-    global _loaded_config
+    global _loaded_config, _default_run_id
     with _lock:
         config_file = os.environ.get("DROPLOGIC_OUTPUT_CONFIG")
         if config_file and _loaded_config != str(_absolute(config_file)):
@@ -75,12 +94,13 @@ def get_output_paths():
                 _overrides.setdefault(key, value)
             _loaded_config = str(_absolute(config_file))
         root = _overrides.get("root") or os.environ.get(_ENV["root"])
-        configured_root = bool(root)
-        root = _absolute(root or Path.home() / "Documents" / "DropLogic")
+        if not root:
+            if _default_run_id is None:
+                _default_run_id = create_run_id()
+            root = user_documents_path() / "DropLogic" / "Runs" / _default_run_id
+        root = _absolute(root)
         defaults = {"captures": root / "captures", "logs": root / "logs",
                     "runtime": root / "runtime"}
-        if not configured_root:
-            defaults["logs"] = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "DropLogic" / "logs"
         paths = {"root": root}
         for key in ("captures", "logs", "runtime"):
             value = _overrides.get(key)
