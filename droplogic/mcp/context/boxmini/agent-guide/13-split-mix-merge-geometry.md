@@ -9,6 +9,7 @@ State integrity:
 - For an already executed, stationary droplet, `update_droplet_shape(droplet_id, origin, width, height)` or `shape=[[row,col],...]` can contract, expand, or rearrange its footprint. Keep at least one old central electrode in the new footprint. The tool checks the full transition against matrix bounds, forbidden electrodes, and other droplets' vital space; a rearrangement may append a union frame before the final shape. Inspect and execute the appended frame(s) before another operation. This changes electrode coverage, not the physical liquid volume.
 
 Isometric split:
+- `plan_isometric_split` has no `split_size` argument. For reservoir extraction with `split_mode="1to2"`, `split_size` describes the extracted product footprint: `[height, width]` or an explicit `[[row, col], ...]` list.
 - `plan_isometric_split` requires a rectangular footprint that can be recursively bisected into two equal coherent rectangles along every requested axis.
 - It is appropriate for deliberate symmetric division. Do not use it while the source is near a cartridge edge: first move the source inward far enough for its footprint, `vital_space`, and every symmetric child displacement. Every child footprint and intermediate trajectory must remain inside the matrix.
 - Each item in `steps` moves in one direction only: up, down, left, or right. One item performs one 1-to-2 split; two items recursively produce four children. Do not encode two child directions as separate opposing steps.
