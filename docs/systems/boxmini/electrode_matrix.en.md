@@ -2,7 +2,9 @@
 
 ## Role in this setup
 
-The AM16K cartridge contains a 128 × 128 array of individually addressed electrodes. We replaced the original BOXmini matrix controller with [DMLite](https://github.com/ACXELTEK/DM-lite-4K), retaining the active-matrix approach to moving and manipulating droplets.
+The AM16K cartridge contains a 128 × 128 array of individually addressed electrodes. We replaced the original BOXmini matrix controller with [DMLite](https://github.com/ACXELTEK/DM-lite-4K) because it is open source and less expensive. The original controller is closed source, without public documentation for programmatic integration.
+
+Using DMLite means we can use the same controller and Python adapter in both the standalone DMLite system and the modified BOXmini, instead of maintaining integrations for two different controllers. It also shows how DMLite can be integrated into other laboratory hardware: users can reuse the electrode-control module and write wrappers for their own devices.
 
 ## Control in DropLogic
 
