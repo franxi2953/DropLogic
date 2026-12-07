@@ -89,7 +89,7 @@ DropLogic 同时支持：
 
 ### BOXMini
 
-[BOXMini](boxmini/index.md) 整合改装 ACX Instruments BOXmini 的电极矩阵、XYZ 平台、概览相机、显微镜、照明及温度控制。各模块页面介绍保留和改装的硬件，以及可选前面板和当前电容反馈接口。
+[BOXMini](boxmini/index.md) 整合改装 ACX Instruments BOXmini 的电极矩阵、XYZ 平台、概览相机、显微镜、照明及温度控制。各模块页面介绍保留和改装的硬件，以及可选前面板。
 
 ## 扩展库
 

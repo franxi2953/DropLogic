@@ -89,7 +89,7 @@ For real systems, the documentation includes a **Modules** subsection so the har
 
 ### BOXMini
 
-[BOXMini](boxmini/index.md) combines the electrode matrix, XYZ stage, overview camera, microscope, illumination and temperature control of the modified ACX Instruments BOXmini. Its module pages describe the retained hardware and the adaptations, plus the optional front panel and current capacitive-feedback interface.
+[BOXMini](boxmini/index.md) combines the electrode matrix, XYZ stage, overview camera, microscope, illumination and temperature control of the modified ACX Instruments BOXmini. Its module pages describe the retained hardware and the adaptations, plus the optional front panel.
 
 ## Extending the Library
 

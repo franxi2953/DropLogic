@@ -45,7 +45,7 @@ plugins:
             Illumination: Iluminación
             Temperature: Temperatura
             Front Panel: Panel frontal
-            Capacitive Feedback: Lectura capacitiva
+            Capacitive Feedback (In development): Lectura capacitiva (en desarrollo)
             Hardware Notes: Notas de hardware
             Creating New Systems: Crear sistemas nuevos
             Configuration: Configuracion
@@ -92,7 +92,7 @@ plugins:
             Illumination: 照明
             Temperature: 温度
             Front Panel: 前面板
-            Capacitive Feedback: 电容反馈
+            Capacitive Feedback (In development): 电容反馈（开发中）
             Hardware Notes: 硬件说明
             Creating New Systems: 创建新系统
             Configuration: 配置
@@ -139,7 +139,7 @@ plugins:
             Illumination: 照明
             Temperature: 溫度
             Front Panel: 前面板
-            Capacitive Feedback: 電容回饋
+            Capacitive Feedback (In development): 電容回饋（開發中）
             Hardware Notes: 硬件註記
             Creating New Systems: 建立新系統
             Configuration: 設定
@@ -189,7 +189,7 @@ nav:
               - Illumination: systems/boxmini/light.md
               - Temperature: systems/boxmini/temperature.md
               - Front Panel: systems/boxmini/front_panel.md
-              - Capacitive Feedback: systems/boxmini/capacitive_feedback.md
+              - Capacitive Feedback (In development): systems/boxmini/capacitive_feedback.md
       - Hardware Notes: hardware.md
       - Creating New Systems: creating_systems.md
   - Configuration: configuration.md

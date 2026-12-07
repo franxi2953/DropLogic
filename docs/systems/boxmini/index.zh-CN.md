@@ -1,6 +1,6 @@
 # BOXMini
 
-`BOXMini` 控制经过改装的 [ACX Instruments BOXmini](https://www.acxinst.com/products)，由下方列出的八个模块组成。硬件改装及其与 DropLogic 的使用见[平台论文](#platform-paper)，论文目前正在准备中。
+`BOXMini` 控制经过改装的 [ACX Instruments BOXmini](https://www.acxinst.com/products)，由下方列出的七个模块组成。硬件改装及其与 DropLogic 的使用见[平台论文](#platform-paper)，论文目前正在准备中。
 
 !!! info "硬件来源"
     原装 BOXmini 仪器和 AM16K 有源矩阵芯片来自 [ACX Instruments](https://www.acxinst.com/products)。图中展示我们对该仪器的改装。
@@ -38,9 +38,9 @@
 | [照明](light.md) | 环形照明和显微镜激发光。 |
 | [温度](temperature.md) | 包围芯片和连接器的循环空气孵育腔。 |
 | [前面板](front_panel.md) | 可选状态显示屏。 |
-| [电容反馈](capacitive_feedback.md) | 读取已存储状态；尚未实现实时电容采集。 |
 
-
+!!! warning "电容反馈 — 开发中"
+    [电容反馈仍在开发中，目前尚未在 BOXMini 中提供。](capacitive_feedback.md)
 
 ## 使用系统
 

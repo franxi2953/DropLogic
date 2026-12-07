@@ -1,6 +1,6 @@
 # BOXMini
 
-`BOXMini` controla un [BOXmini de ACX Instruments](https://www.acxinst.com/products) modificado. Está compuesto por los ocho módulos que se describen más abajo. Las modificaciones del hardware y su uso con DropLogic se describen en el [paper de la plataforma](#platform-paper), actualmente en preparación.
+`BOXMini` controla un [BOXmini de ACX Instruments](https://www.acxinst.com/products) modificado. Está compuesto por los siete módulos que se describen más abajo. Las modificaciones del hardware y su uso con DropLogic se describen en el [paper de la plataforma](#platform-paper), actualmente en preparación.
 
 !!! info "Origen del hardware"
     El instrumento BOXmini original y los cartuchos de matriz activa AM16K son de [ACX Instruments](https://www.acxinst.com/products). Las figuras muestran nuestras modificaciones de ese instrumento.
@@ -38,9 +38,9 @@ También se puede modificar un BOXmini como hemos hecho nosotros, aunque puede r
 | [Iluminación](light.md) | Iluminación anular y excitación del microscopio. |
 | [Temperatura](temperature.md) | Incubador con recirculación de aire alrededor del cartucho y el conector. |
 | [Panel frontal](front_panel.md) | Pantalla opcional de estado. |
-| [Lectura capacitiva](capacitive_feedback.md) | Lectura del estado guardado; sin adquisición capacitiva en vivo. |
 
-
+!!! warning "Lectura capacitiva — En desarrollo"
+    [La lectura capacitiva está en desarrollo y todavía no está disponible en BOXMini.](capacitive_feedback.md)
 
 ## Uso del sistema
 

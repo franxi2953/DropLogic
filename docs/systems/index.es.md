@@ -89,7 +89,7 @@ Para los sistemas reales, la documentación incluye una subsección de **Módulo
 
 ### BOXMini
 
-[BOXMini](boxmini/index.md) reúne la matriz de electrodos, la plataforma XYZ, la cámara general, el microscopio, la iluminación y el control térmico del BOXmini modificado de ACX Instruments. Sus páginas de módulos describen el hardware conservado y las adaptaciones, además del panel frontal opcional y la interfaz actual de lectura capacitiva.
+[BOXMini](boxmini/index.md) reúne la matriz de electrodos, la plataforma XYZ, la cámara general, el microscopio, la iluminación y el control térmico del BOXmini modificado de ACX Instruments. Sus páginas de módulos describen el hardware conservado y las adaptaciones, además del panel frontal opcional.
 
 ## Extender la Librería
 
