@@ -69,7 +69,8 @@ hide:
   const children=new Map(data.nodes.map(node=>[node.id,[]]));
   data.nodes.forEach(node=>{if(node.parent)children.get(node.parent).push(node.id);});
   let selected=null, network, graphNodes, graphEdges;
-  let draggingNode=false, settleTimer=null, physicsActive=true;
+  let physicsActive=true, ambientTimer=null;
+  const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   function element(tag,text,cls) {
     const el=document.createElement(tag); if(text!==undefined)el.textContent=text; if(cls)el.className=cls; return el;
   }
@@ -172,27 +173,41 @@ hide:
       physics:{solver:'barnesHut',barnesHut:{gravitationalConstant:-3300,centralGravity:.06,springLength:110,springConstant:.025,damping:.55,avoidOverlap:.55},
         stabilization:{enabled:true,iterations:350,fit:true}},
     });
-    function stopPhysics() {
-      clearTimeout(settleTimer);settleTimer=null;
-      physicsActive=false;network.setOptions({physics:{enabled:false}});
+    function setMotion(active) {
+      physicsActive=active;
+      network.setOptions({physics:{enabled:active}});
+      if(active)network.startSimulation();
     }
-    network.once('stabilizationIterationsDone',()=>{stopPhysics();network.fit({animation:false});});
-    network.on('stabilized',()=>{if(!draggingNode)stopPhysics();});
+    network.once('stabilizationIterationsDone',()=>{
+      // Preserve the settled composition. Folder anchors can still be dragged;
+      // their connected files follow through the existing springs.
+      network.storePositions();
+      graphNodes.update(data.nodes.filter(node=>node.kind!=='file').map(node=>({id:node.id,fixed:true})));
+      network.setOptions({physics:{
+        stabilization:{enabled:false},minVelocity:0,maxVelocity:.12,timestep:.5,adaptiveTimestep:false,
+        barnesHut:{damping:.9},
+      }});
+      network.fit({animation:false});
+      setMotion(!reducedMotion);
+      if(!reducedMotion)ambientTimer=setInterval(()=>{
+        if(!host.isConnected){clearInterval(ambientTimer);network.destroy();return;}
+        if(document.hidden)return;
+        const phase=performance.now()/7000;
+        network.setOptions({physics:{wind:{x:.06*Math.sin(phase),y:.06*Math.cos(phase*.8)}}});
+      },120);
+    });
     network.on('dragStart',params=>{
       if(!params.nodes.length)return;
-      draggingNode=true;clearTimeout(settleTimer);
-      physicsActive=true;
-      // Reuse the existing springs and Barnes–Hut repulsion. Dependencies
-      // remain visual only, so highly connected files do not collapse groups.
-      network.setOptions({physics:{enabled:true,stabilization:{enabled:false}}});
-      network.startSimulation();
+      graphNodes.update(params.nodes.map(id=>({id,fixed:false})));
+      setMotion(true);
     });
-    network.on('dragEnd',()=>{
-      if(!draggingNode)return;
-      draggingNode=false;
-      // Let the tension relax briefly, then stop rendering even if tiny
-      // movements remain. Panning the background never starts the solver.
-      settleTimer=setTimeout(stopPhysics,2200);
+    network.on('dragEnd',params=>{
+      network.storePositions();
+      graphNodes.update(params.nodes.filter(id=>byId.get(id).kind!=='file').map(id=>({id,fixed:true})));
+      if(reducedMotion)setMotion(false);
+    });
+    document.addEventListener('visibilitychange',()=>{
+      if(host.isConnected)setMotion(!document.hidden&&!reducedMotion);
     });
     network.on('click',params=>choose(params.nodes[0]||null));
     network.on('doubleClick',params=>{if(params.nodes.length)network.focus(params.nodes[0],{scale:1.3,animation:true});});
