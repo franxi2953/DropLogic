@@ -33,7 +33,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/logos/labs.png" alt="PhD project at the University of Cambridge with the Occhipinti Group and Di Michele Lab" width="840">
+  <a href="https://www.occhipintigroup.com/"><img src="docs/assets/logos/occhipinti.png" alt="Occhipinti Group" width="320"></a>
+  &nbsp;
+  <a href="https://www.dimichelelab.org/"><img src="docs/assets/logos/dimichele.png" alt="Di Michele Lab" width="289"></a>
 </p>
 
 DropLogic is a Python library for digital microfluidics (DMF): systems, modules, SIPP-based droplet planning, synchronized execution, visualization, and hardware-facing utilities in one library.

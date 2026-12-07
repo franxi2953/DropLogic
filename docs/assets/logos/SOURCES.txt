@@ -12,3 +12,5 @@ These assets are used only in the repository README affiliation panel. The logos
 - occhipinti-group.png: downloaded from the Occhipinti Group website, https://www.occhipintigroup.com/
 - sensor-cdt.png: downloaded from the Sensor CDT website, https://cdt.sensors.cam.ac.uk/
 - ukri-logo.svg: extracted from the inline UKRI website header logo at https://www.ukri.org/
+- occhipinti.png: Occhipinti Group logo provided by the repository author.
+- dimichele.png: Di Michele Lab logo provided by the repository author.
