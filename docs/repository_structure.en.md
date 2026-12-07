@@ -68,7 +68,7 @@ hide:
   const byId=new Map(data.nodes.map(node=>[node.id,node]));
   const children=new Map(data.nodes.map(node=>[node.id,[]]));
   data.nodes.forEach(node=>{if(node.parent)children.get(node.parent).push(node.id);});
-  let selected=null, network, graphNodes, graphEdges;
+  let selected=null, hovered=null, network, graphNodes, graphEdges;
   let physicsActive=true, ambientTimer=null;
   const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   function element(tag,text,cls) {
@@ -110,24 +110,34 @@ hide:
       });
     });
   }
-  function choose(id,focus=false) {
-    selected=id;const connected=new Set(id?[id]:[]);
+  function refreshAppearance() {
+    const id=hovered||selected,connected=new Set(id?[id]:[]);
+    if(selected)connected.add(selected);
     const outgoing=new Set(),incoming=new Set();
     data.imports.forEach(edge=>{
       if(id && within(edge.from,id) && !within(edge.to,id)) {outgoing.add(edge.to);connected.add(edge.from);connected.add(edge.to);}
       if(id && within(edge.to,id) && !within(edge.from,id)) {incoming.add(edge.from);connected.add(edge.from);connected.add(edge.to);}
     });
-    graphNodes.update(data.nodes.map(node=>({id:node.id,
-      opacity:id&&!connected.has(node.id)&&!within(node.id,id)?0.25:1,
-      borderWidth:node.id===id?2:1,
-      color:{background:node.id===id?'#222':node.kind==='file'?'#f4f4f4':'#e8e8e8',
-        border:outgoing.has(node.id)?'#356b98':incoming.has(node.id)?'#ae7b3b':'#555'},
-      font:{color:node.id===id?'#fff':id&&!connected.has(node.id)?'#aaa':'#333'}})));
+    graphNodes.update(data.nodes.map(node=>{
+      const highlighted=node.id===hovered||node.id===selected;
+      const dimmed=id&&!connected.has(node.id)&&!within(node.id,id);
+      return {id:node.id,
+        opacity:dimmed?0.25:1,
+        borderWidth:highlighted?2:1,
+        color:{background:highlighted?(node.kind==='file'?'#1565a8':'#e5f1fb'):node.kind==='file'?'#f4f4f4':'#e8e8e8',
+          border:highlighted?'#1565a8':outgoing.has(node.id)?'#356b98':incoming.has(node.id)?'#ae7b3b':'#555'},
+        font:{color:highlighted?'#1565a8':dimmed?'#aaa':'#333',strokeWidth:highlighted?3:0,strokeColor:'#fff'}};
+    }));
     graphEdges.update(graphEdges.get().map(edge=>{
       if(edge.kind==='tree')return {id:edge.id,color:{color:'#666',opacity:id?.12:.65},width:.7};
       const active=id && ((within(edge.from,id)&&!within(edge.to,id))||(!within(edge.from,id)&&within(edge.to,id)));
       return {id:edge.id,color:{color:active?(within(edge.from,id)?'#356b98':'#ae7b3b'):'#777',opacity:active?.9:id?.025:.12},width:active?1.8:.5};
     }));
+  }
+  function choose(id,focus=false) {
+    selected=id;
+    if(!id)hovered=null;
+    refreshAppearance();
     if(id)network.selectNodes([id],false);else network.unselectAll();
     showDetails();
     if(focus && id)network.focus(id,{scale:1.15,animation:{duration:300}});
@@ -184,16 +194,16 @@ hide:
       network.storePositions();
       graphNodes.update(data.nodes.filter(node=>node.kind!=='file').map(node=>({id:node.id,fixed:true})));
       network.setOptions({physics:{
-        stabilization:{enabled:false},minVelocity:0,maxVelocity:.12,timestep:.5,adaptiveTimestep:false,
-        barnesHut:{damping:.9},
+        stabilization:{enabled:false},minVelocity:0,maxVelocity:.65,timestep:.65,adaptiveTimestep:false,
+        barnesHut:{damping:.75},
       }});
       network.fit({animation:false});
       setMotion(!reducedMotion);
       if(!reducedMotion)ambientTimer=setInterval(()=>{
         if(!host.isConnected){clearInterval(ambientTimer);network.destroy();return;}
         if(document.hidden)return;
-        const phase=performance.now()/7000;
-        network.setOptions({physics:{wind:{x:.06*Math.sin(phase),y:.06*Math.cos(phase*.8)}}});
+        const phase=performance.now()/4500;
+        network.setOptions({physics:{wind:{x:.12*Math.sin(phase),y:.12*Math.cos(phase*.8)}}});
       },120);
     });
     network.on('dragStart',params=>{
@@ -210,6 +220,10 @@ hide:
       if(host.isConnected)setMotion(!document.hidden&&!reducedMotion);
     });
     network.on('click',params=>choose(params.nodes[0]||null));
+    network.on('hoverNode',params=>{hovered=params.node;refreshAppearance();});
+    network.on('blurNode',params=>{
+      if(hovered===params.node){hovered=null;refreshAppearance();}
+    });
     network.on('doubleClick',params=>{if(params.nodes.length)network.focus(params.nodes[0],{scale:1.3,animation:true});});
     document.getElementById('am-overview').onclick=()=>{choose(null);search.value='';results.hidden=true;network.fit({animation:{duration:300}});};
     document.getElementById('am-fit').onclick=()=>network.fit({animation:{duration:300}});
@@ -221,7 +235,7 @@ hide:
         button.onclick=()=>{choose(node.id,true);results.hidden=true;};results.append(button);
       });
     };
-    host.graphState=()=>({visible:graphNodes.getIds(),selected,edges:graphEdges.get(),
+    host.graphState=()=>({visible:graphNodes.getIds(),selected,hovered,nodes:graphNodes.get(),edges:graphEdges.get(),
       physicsActive,positions:network.getPositions(),scale:network.getScale(),view:network.getViewPosition()});
   }
   if(window.vis)initialize();else{
