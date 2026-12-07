@@ -160,7 +160,8 @@ STRINGS = {
     "en": {
         "title": "Architecture map", "intro": "Explore the folders. Select a piece to see its direct Python imports.",
         "search": "Find a file or folder…", "overview": "Overview", "fit": "Fit map", "expand": "Expand folder", "collapse": "Collapse folder",
-        "hint": "Double-click a folder to expand it. Arrows appear only for the selected piece.",
+        "hint": "The whole library is visible. Scroll to zoom; drag to pan. Select a piece to highlight its dependencies.",
+        "close": "Close details",
         "legend": "Grey: contains · Blue → uses · Amber → used by", "select": "Select a piece", "uses": "Uses", "usedBy": "Used by",
         "empty": "No direct internal imports.", "source": "View source", "lines": "lines", "files": "Python files", "symbols": "Public symbols",
         "deferred": "inside a function", "conditional": "conditional", "module": "at module level", "details": "Details",
@@ -171,7 +172,8 @@ STRINGS = {
     "es": {
         "title": "Mapa de arquitectura", "intro": "Explora las carpetas. Selecciona una pieza para ver sus imports directos de Python.",
         "search": "Buscar archivo o carpeta…", "overview": "Vista general", "fit": "Ajustar mapa", "expand": "Desplegar carpeta", "collapse": "Plegar carpeta",
-        "hint": "Haz doble clic en una carpeta para desplegarla. Solo se muestran flechas para la pieza seleccionada.",
+        "hint": "Toda la librería está visible. Usa la rueda para ampliar y arrastra para desplazarte. Selecciona una pieza para resaltar sus dependencias.",
+        "close": "Cerrar detalles",
         "legend": "Gris: contiene · Azul → utiliza · Ámbar → utilizado por", "select": "Selecciona una pieza", "uses": "Utiliza", "usedBy": "Utilizado por",
         "empty": "Sin imports internos directos.", "source": "Ver código", "lines": "líneas", "files": "archivos Python", "symbols": "Símbolos públicos",
         "deferred": "dentro de una función", "conditional": "condicional", "module": "a nivel de módulo", "details": "Detalles",
