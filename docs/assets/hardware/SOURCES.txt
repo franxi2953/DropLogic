@@ -1,0 +1,8 @@
+# Hardware figure sources
+
+Figures adapted from the DropLogic/BOXmini platform paper supplementary materials, supplied by the project authors. The source paper repository is `droplogic-boxmini-platform-paper`.
+
+- `boxmini-incubator.webp`: `Supplementary Materials/figures/hardware/assembly-exploded-render.png` (trimmed white margins) and the chamber section from `assembly-isometric-preview.png` (crop in source pixels: 2280, 1475, 2990, 1820). The assembly rendering is unchanged; selected components are labelled directly instead of reproducing the full numbered component key. Airflow arrows are schematic, as in the paper.
+- `boxmini-microscope.webp`: panels A and B of `Supplementary Materials/figures/hardware/epifluorescence-microscope.pdf`, cropped to the top 345 PDF points and rendered at 3 pixels per point. The source panels show the assembled microscope and annotated optical cross-section. Panels C and D are omitted.
+
+Both images are exported as WebP for the documentation. These figures illustrate the modified BOXmini used in the paper; they are not assembly instructions or drawings of an unmodified commercial instrument.
