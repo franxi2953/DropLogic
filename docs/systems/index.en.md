@@ -87,6 +87,10 @@ For real systems, the documentation includes a **Modules** subsection so the har
 
 `DMLite` is a minimal real system centered on an Acxel electrode matrix. It exposes a smaller hardware surface than larger machines because it currently consists of one main hardware module, but it keeps the same DropLogic architecture.
 
+### BOXMini
+
+[BOXMini](boxmini/index.md) combines the electrode matrix, XYZ stage, overview camera, microscope, illumination and temperature control of the modified ACX Instruments BOXmini. Its module pages describe the retained hardware and the adaptations, plus the optional front panel and current capacitive-feedback interface.
+
 ## Extending the Library
 
 Once you understand systems and modules, creating a new machine in DropLogic becomes mostly an exercise in recombining existing modules and adding new ones where needed.

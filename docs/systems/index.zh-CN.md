@@ -87,6 +87,10 @@ DropLogic 同时支持：
 
 `DMLite` 是围绕 Acxel 电极矩阵构建的最小真实系统。它的硬件表面比大型机器小，因为目前主要由一个硬件模块组成，但仍保持同样的 DropLogic 架构。
 
+### BOXMini
+
+[BOXMini](boxmini/index.md) 整合改装 ACX Instruments BOXmini 的电极矩阵、XYZ 平台、概览相机、显微镜、照明及温度控制。各模块页面介绍保留和改装的硬件，以及可选前面板和当前电容反馈接口。
+
 ## 扩展库
 
 理解 systems 和 modules 后，在 DropLogic 中创建新机器主要就是重组现有模块，并在需要时添加新模块。
