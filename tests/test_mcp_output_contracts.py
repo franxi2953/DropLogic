@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from mcp import types
 
-from droplogic.mcp.runtime import DropLogicMCPRuntime
+from droplogic.mcp.runtime import DropLogicMCPError, DropLogicMCPRuntime
 from droplogic.mcp.server import build_server
 from droplogic.mcp.tool_results import image_result_for_mcp
 
@@ -142,12 +142,29 @@ def test_executor_controls_keep_failure_cursor_and_stage_mode_without_history():
               "recent_frame_history": [{"matrix": [[0] * 128] * 128}] * 10}
     executor = Mock(status=lambda: status)
     r.require_executor = lambda: executor
-    for output in (r.stop_plan(), r.pause_plan(), r.add_breakpoint(13), r.clear_breakpoints()):
+    for output in (r.stop_plan(force_stop=True), r.pause_plan(), r.add_breakpoint(13), r.clear_breakpoints()):
         assert output["current_frame"] == 12
         assert output["last_frame"]["error"] == "matrix command failed"
         assert output["last_frame"]["matrix_queue_wait"]["queue_wait"]["hardware_errors"] == ["serial timeout"]
         assert output["stage_tracking_mode"] == "fixed_stage"
         assert len(json.dumps(output)) < 2000
+
+
+def test_stop_plan_requires_explicit_abort_flag():
+    r = runtime()
+    executor = Mock(status=lambda: {"is_executing": True, "current_frame": 3, "total_frames": 8})
+    r.require_executor = lambda: executor
+    with pytest.raises(DropLogicMCPError, match="force_stop=true"):
+        r.stop_plan()
+    with pytest.raises(DropLogicMCPError, match="force_stop=true"):
+        r.stop_plan(force_stop=False)
+    executor.stop.assert_not_called()
+    r.stop_plan(force_stop=True)
+    executor.stop.assert_called_once_with()
+
+    server = build_server(runtime())
+    catalog = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+    assert catalog["stop_plan"].inputSchema["properties"]["force_stop"]["type"] == "boolean"
 
 
 def test_plan_inspection_is_bounded_but_full_events_and_warnings_remain_available():

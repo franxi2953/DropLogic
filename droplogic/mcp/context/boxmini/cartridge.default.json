@@ -1,8 +1,8 @@
 {
-  "name": "four_port_right_edge_cartridge",
+  "name": "eight_port_left_right_edge_cartridge",
   "system": "boxmini",
   "version": 2,
-  "notes": "Four manual injection holes, all on the right edge at column 127. Region endpoints are inclusive; relocate injected reservoirs inward before extraction or routing.",
+  "notes": "Eight manual injection holes: four on the right edge at column 127 and matching four on the left edge at column 0. Region endpoints are inclusive; relocate injected reservoirs inward before extraction or routing.",
   "matrix": {
     "rows": 128,
     "columns": 128
@@ -40,6 +40,34 @@
       "side": "right",
       "electrode_region": {"columns": [127, 127], "rows": [99, 105]},
       "notes": "Right-edge injection region, rows 99-105."
+    },
+    {
+      "id": "left_22_26",
+      "role": "manual_injection",
+      "side": "left",
+      "electrode_region": {"columns": [0, 0], "rows": [22, 26]},
+      "notes": "Left-edge injection region, rows 22-26."
+    },
+    {
+      "id": "left_48_53",
+      "role": "manual_injection",
+      "side": "left",
+      "electrode_region": {"columns": [0, 0], "rows": [48, 53]},
+      "notes": "Left-edge injection region, rows 48-53."
+    },
+    {
+      "id": "left_73_77",
+      "role": "manual_injection",
+      "side": "left",
+      "electrode_region": {"columns": [0, 0], "rows": [73, 77]},
+      "notes": "Left-edge injection region, rows 73-77."
+    },
+    {
+      "id": "left_99_105",
+      "role": "manual_injection",
+      "side": "left",
+      "electrode_region": {"columns": [0, 0], "rows": [99, 105]},
+      "notes": "Left-edge injection region, rows 99-105."
     }
   ],
   "usable_regions": [],

@@ -2,6 +2,7 @@ import ctypes
 import os
 import platform
 import time
+import threading
 from pathlib import Path
 
 from ..voltage_profiles import (
@@ -14,6 +15,8 @@ from droplogic.utils.native_runtime import resolve_dll
 
 logger = setup_droplogic_logger("droplogic.electrode_matrix.dmlite")
 _dll_directory_handles = []
+# The DLL uses one USB connection shared by telemetry and command threads.
+_sdk_io_lock = threading.RLock()
 
 
 class Drop(ctypes.Structure):
@@ -212,7 +215,8 @@ class DMLite:
         if microfluidics is None:
             raise RuntimeError("DMLite SDK is unavailable")
 
-        result = microfluidics.SetVolt(*voltage_values)
+        with _sdk_io_lock:
+            result = microfluidics.SetVolt(*voltage_values)
         if result != 0:
             raise RuntimeError(f"SetVolt failed with code {result}")
         self.voltage = voltage_values[0]
@@ -314,7 +318,8 @@ class DMLite:
             return tuple(self.initialized_voltages)
 
         values = [ctypes.c_int(index + 1) for index in range(9)]
-        result = microfluidics.InquireVolt(*[ctypes.byref(value) for value in values])
+        with _sdk_io_lock:
+            result = microfluidics.InquireVolt(*[ctypes.byref(value) for value in values])
         if result < 0:
             raise RuntimeError(f"InquireVolt failed with code {result}")
         return tuple(value.value for value in values)
@@ -363,12 +368,13 @@ class DMLite:
         else:
             drops_array = (Drop * 1)()
 
-        result = int(microfluidics.ActivateElec(
-            self.rows,
-            self.columns,
-            len(active_drops),
-            drops_array,
-        ))
+        with _sdk_io_lock:
+            result = int(microfluidics.ActivateElec(
+                self.rows,
+                self.columns,
+                len(active_drops),
+                drops_array,
+            ))
         if result < 0:
             raise RuntimeError(f"ActivateElec failed with code {result}")
         if result > 0 and self.debug:

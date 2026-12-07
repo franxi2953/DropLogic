@@ -2086,6 +2086,20 @@ class DeleteDropletRegressionTests(unittest.TestCase):
         for row, col in get_droplet_positions(make_droplet(1, (10, 10)), (10, 10)):
             self.assertEqual(parent.plan.frames[-1][row, col], 1)
 
+    def test_delete_reconciles_stale_record_after_cleanup_tail_is_trimmed(self):
+        droplets, parent = self.make_delete_case()
+
+        self.assertTrue(droplets.delete_droplet(1))
+        # Removing the unexecuted cleanup frame restores the planned active
+        # population, while older code left the record's active flag false.
+        parent.plan.active_droplets_per_frame.append([1, 2])
+        parent.plan.frames.append(parent.plan.frames[0].copy())
+
+        self.assertFalse(droplets.get_droplet(1).active)
+        self.assertTrue(droplets.delete_droplet(1))
+        self.assertEqual([2], parent.plan.active_droplets_per_frame[-1])
+        self.assertFalse(droplets.get_droplet(1).active)
+
     def test_recreate_inactive_id_reuses_record_and_metadata(self):
         droplets, parent = self.make_delete_case()
         original = droplets.get_droplet(1)
@@ -2432,6 +2446,8 @@ class MeltingCurveCaptureRuntimeTests(unittest.TestCase):
             max_temperature_samples=20,
         )
 
+        # The legacy step builder remains available for explicit schedule
+        # inspection; the runtime time-series path uses a rolling deadline.
         self.assertEqual([step["scheduled_elapsed_seconds"] for step in steps], [0, 300, 600, 650])
         self.assertEqual([step["hold_seconds"] for step in steps], [0, 300, 300, 50])
         self.assertTrue(all(step["hold_policy"] == "timed_capture" for step in steps))
@@ -2455,23 +2471,31 @@ class MeltingCurveCaptureRuntimeTests(unittest.TestCase):
         )
 
         self.assertEqual(status["protocol"], "time_series_capture")
-        self.assertEqual(len(captured["temperature_steps"]), 3)
-        self.assertEqual(captured["metadata"]["expected_capture_count"], 3)
+        self.assertEqual(len(captured["temperature_steps"]), 1)
+        self.assertIsNone(captured["metadata"]["expected_capture_count"])
         self.assertEqual(captured["metadata"]["interval_seconds"], 300)
         self.assertEqual(captured["_protocol"], "time_series_capture")
 
     def test_time_series_status_counts_completed_capture_events(self):
-        runtime = DropLogicMCPRuntime()
+        # Do not start the laboratory front-panel animation in a unit test.
+        with patch.object(DropLogicMCPRuntime, "_build_front_panel_service", return_value=None):
+            runtime = DropLogicMCPRuntime()
         runtime.system = SimpleNamespace()
         runtime.set_execution_view_mode = lambda **_kwargs: {"ok": True}
-        runtime._temperature_hold_impl = lambda **kwargs: {
-            "ok": True,
-            "target_c": kwargs["target_c"],
-            "hold_seconds": kwargs["hold_seconds"],
-            "settled": True,
-            "final_temperature_c": kwargs["target_c"],
-            "samples": [],
-        }
+        def fake_hold(**kwargs):
+            # Emulate the elapsed hold so the rolling deadline is exercised.
+            import time as _time
+            _time.sleep(float(kwargs.get("hold_seconds", 0.0)))
+            return {
+                "ok": True,
+                "target_c": kwargs["target_c"],
+                "hold_seconds": kwargs["hold_seconds"],
+                "settled": True,
+                "final_temperature_c": kwargs["target_c"],
+                "samples": [],
+            }
+
+        runtime._temperature_hold_impl = fake_hold
         runtime._capture_melting_curve_step = lambda step, _options, _hold, view_setup=None: {
             "ok": True,
             "path": f"step-{step['index']}.png",
@@ -2486,8 +2510,9 @@ class MeltingCurveCaptureRuntimeTests(unittest.TestCase):
             duration_seconds=2,
             interval_seconds=1,
             capture_mode="whole_chip_camera",
+            initial_capture=True,
         )
-        runtime._melting_curve_thread.join(timeout=2.0)
+        runtime._melting_curve_thread.join(timeout=5.0)
         status = runtime.time_series_capture_status()
 
         self.assertTrue(status["completed"])

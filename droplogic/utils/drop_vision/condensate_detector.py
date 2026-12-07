@@ -14,6 +14,7 @@ from typing import List, Tuple, Dict, Optional, Union
 from dataclasses import dataclass
 
 from ..logging_config import setup_droplogic_logger
+from .image_input import detector_bgr_frame
 
 # Set up logger
 logger = setup_droplogic_logger('droplogic.drop_vision.condensate_detector')
@@ -134,7 +135,7 @@ class CondensateDetector:
         Detect condensates in a given frame, optionally cropping around droplets first.
         
         Args:
-            frame: Input image as numpy array (BGR format) for condensate detection
+            frame: Monochrome or BGR image as a numpy array for condensate detection
             droplet_image: Optional separate image for droplet detection (if cropping)
             crop_droplet: Whether to crop around detected droplets before condensate detection
             crop_padding: Padding in pixels around droplet bounding boxes for cropping
@@ -158,6 +159,9 @@ class CondensateDetector:
         # Use provided confidence threshold or default
         conf_threshold = confidence_threshold or self.confidence_threshold
         try:
+            frame = detector_bgr_frame(frame)
+            if crop_droplet and droplet_image is not None:
+                droplet_image = detector_bgr_frame(droplet_image)
             self.last_condensate_crops = []
             all_bounding_boxes = []
             all_confidences = []

@@ -346,6 +346,7 @@ def isometric_split(
             steps,
             matrix,
             logger,
+            simultaneous=simultaneous,
         )
         paths_preflighted = True
 
@@ -390,7 +391,9 @@ def isometric_split(
         _validate_isometric_split_geometry(source_droplet, steps, logger)
 
     if not paths_preflighted:
-        _validate_isometric_split_paths(source_droplet, steps, matrix, logger)
+        _validate_isometric_split_paths(
+            source_droplet, steps, matrix, logger, simultaneous=simultaneous,
+        )
 
     # Find the initial droplet to split
     initial_droplet = None
@@ -649,6 +652,10 @@ def _split_1to2(
     extraction_origin = reservoir_droplet.origin_corner
     final_position = _add_position_offset(extraction_origin, steps)
     trajectory = _calculate_trajectory(extraction_origin, final_position)
+    _validate_extraction_trajectory_bounds(
+        reservoir_droplet.id, new_droplet_shape, trajectory, matrix_shape,
+        new_droplet_id=new_droplet_id,
+    )
     _validate_1to2_trajectory_clearance(
         reservoir_droplet,
         new_droplet_shape,
@@ -2285,6 +2292,13 @@ def _generate_extraction_frames(
         logger.error(f"New droplet {actual_new_droplet_id} not found")
         return
 
+    # Initial/relaxation frames already exist before the child is created.
+    # Include all of them in its path so path[i] describes frame[i], rather
+    # than advancing a step early after a reservoir-relaxation frame.
+    new_plan.droplet_trajectories[actual_new_droplet_id] = (
+        [adjusted_trajectory[0]] * len(new_plan.frames)
+    )
+
     # Generate frames for each trajectory step
     for step, position in enumerate(adjusted_trajectory):
         frame_matrix = _create_extraction_frame(
@@ -2539,6 +2553,40 @@ def _place_1to2_split_shape(
             f"shifted_shape={sorted(shifted)}. Reduce the offset or use [0, 0]."
         )
     return shifted
+
+
+def _validate_extraction_trajectory_bounds(
+    reservoir_id: int,
+    product_shape: Set[Tuple[int, int]],
+    trajectory: List[Tuple[int, int]],
+    matrix_shape: Tuple[int, int],
+    *,
+    new_droplet_id: Optional[int] = None,
+) -> None:
+    """Reject the entire footprint before reservoir mutation or frame generation."""
+    rows, cols = matrix_shape[:2]
+    final_cells = {(trajectory[-1][0] + r, trajectory[-1][1] + c)
+                   for r, c in product_shape}
+    final_bounds = (
+        min(r for r, _ in final_cells), max(r for r, _ in final_cells),
+        min(c for _, c in final_cells), max(c for _, c in final_cells),
+    )
+    for step_index, (row, col) in enumerate(trajectory):
+        cells = {(row + r, col + c) for r, c in product_shape}
+        outside = sorted((r, c) for r, c in cells
+                         if not (0 <= r < rows and 0 <= c < cols))
+        if outside:
+            raise ValueError(
+                f"Reservoir extraction out of matrix bounds: reservoir_id={reservoir_id}, "
+                f"new_droplet_id={new_droplet_id}, trajectory step {step_index}, "
+                f"reference_position={(row, col)}; {len(outside)}/{len(cells)} product "
+                f"electrodes are outside, including {outside[:5]}. "
+                f"Valid rows=0..{rows - 1}, columns=0..{cols - 1}; "
+                f"final product footprint rows={final_bounds[0]}..{final_bounds[1]}, "
+                f"columns={final_bounds[2]}..{final_bounds[3]}. "
+                "Choose an inward displacement or reposition the reservoir. "
+                "The full product footprint must fit; electrodes cannot be silently clipped."
+            )
 
 
 def _validate_1to2_trajectory_clearance(
@@ -3172,6 +3220,7 @@ def _validate_isometric_split_paths(
     steps: List[Tuple[int, int]],
     matrix: np.ndarray,
     logger,
+    simultaneous: bool = True,
 ) -> None:
     """Preflight every recursive child footprint along its generated trajectory."""
     matrix_rows, matrix_cols = matrix.shape[:2]
@@ -3205,6 +3254,7 @@ def _validate_isometric_split_paths(
                 logger,
             )
 
+            children = []
             for child_index, (sub_shape, raw_final) in enumerate(
                 zip(sub_shapes, raw_final_positions),
                 start=1,
@@ -3280,10 +3330,92 @@ def _validate_isometric_split_paths(
                     logger.error(message)
                     raise IsometricSplitGeometryError(message, diagnostics)
 
-                next_branches.append(
-                    {"origin": final_origin, "shape": normalized_shape}
+                children.append({
+                    "origin": final_origin,
+                    "shape": normalized_shape,
+                    "start": start_origin,
+                    "trajectory": trajectory,
+                })
+
+            # Parents are processed one at a time, even in simultaneous mode.
+            # Already processed branches stay at their final positions; later
+            # parents stay at their original positions while these children move.
+            stationary = next_branches + branches[branch_index:]
+            starts = [child["start"] for child in children]
+            finals = [child["origin"] for child in children]
+            if simultaneous:
+                positions_per_frame = _generate_simultaneous_trajectories_from_origins(
+                    starts, finals, logger,
                 )
+            else:
+                positions = list(starts)
+                positions_per_frame = [list(positions)]
+                for child_index, child in enumerate(children):
+                    for origin in child["trajectory"][1:]:
+                        positions[child_index] = origin
+                        positions_per_frame.append(list(positions))
+
+            for frame_index, positions in enumerate(positions_per_frame):
+                moving = [
+                    {"origin": origin, "shape": child["shape"]}
+                    for child, origin in zip(children, positions)
+                ]
+                _validate_isometric_branch_clearance(
+                    moving + stationary, source_droplet.id, step_index,
+                    branch_index, frame_index, require_gap=False,
+                )
+            _validate_isometric_branch_clearance(
+                children + stationary, source_droplet.id, step_index,
+                branch_index, len(positions_per_frame) - 1, require_gap=True,
+            )
+            next_branches.extend(
+                {"origin": child["origin"], "shape": child["shape"]}
+                for child in children
+            )
         branches = next_branches
+
+def _validate_isometric_branch_clearance(
+    branches, droplet_id, step_index, branch_index, frame_index, *, require_gap,
+) -> None:
+    """Reject child overlaps and final contact before any caller state changes."""
+    footprints = [
+        {(branch["origin"][0] + row, branch["origin"][1] + col)
+         for row, col in branch["shape"]}
+        for branch in branches
+    ]
+    for index, footprint in enumerate(footprints):
+        clearance = (
+            {(row + dr, col + dc) for row, col in footprint
+             for dr in (-1, 0, 1) for dc in (-1, 0, 1)}
+            if require_gap else footprint
+        )
+        for other_index in range(index + 1, len(footprints)):
+            conflicts = sorted(clearance & footprints[other_index])
+            if not conflicts:
+                continue
+            reason = ("isometric_split_children_not_separated" if require_gap
+                      else "isometric_split_children_overlap")
+            diagnostics = {
+                "reason": reason,
+                "droplet_id": droplet_id,
+                "failed_recursive_step": step_index,
+                "failed_branch": branch_index,
+                "failed_trajectory_step": frame_index,
+                "conflicting_branches": [index + 1, other_index + 1],
+                "conflicting_electrodes": [list(cell) for cell in conflicts],
+            }
+            problem = ("lack at least one inactive electrode of separation"
+                       if require_gap else "overlap during movement")
+            raise IsometricSplitGeometryError(
+                "Isometric split rejected before plan mutation: "
+                f"droplet {droplet_id}, recursive step {step_index}, branch "
+                f"{branch_index}, trajectory step {frame_index}: child footprints "
+                f"{problem} at {conflicts}. Choose split displacements that "
+                "separate the children without crossing other branches. "
+                "No droplet or plan state was changed.",
+                diagnostics,
+            )
+
 
 def _validate_no_overlap(final_position: Tuple[int, int], new_droplet_shape: Set[Tuple[int, int]],
                         reservoir_corner: Tuple[int, int], updated_reservoir_shape: Set[Tuple[int, int]], logger) -> None:
@@ -3315,67 +3447,27 @@ def _assign_shapes_to_directions(
     neg_direction: Tuple[int, int],
     logger
 ) -> Tuple[List[Set[Tuple[int, int]]], List[Tuple[int, int]]]:
+    """Match each half to its outward signed (row, column) displacement.
+
+    ``pos_direction`` is the supplied displacement, not necessarily positive.
+    Targets remain in [supplied displacement, opposite displacement] order.
     """
-    Assign sub-shapes to final positions based on spatial relationship to movement direction.
+    row_delta, col_delta = pos_direction
+    if (row_delta == 0) == (col_delta == 0):
+        raise ValueError("Isometric split requires exactly one nonzero coordinate axis")
+    if tuple(neg_direction) != (-row_delta, -col_delta):
+        raise ValueError("Isometric split displacements must be symmetric")
+    if len(sub_shapes) != 2 or any(not shape for shape in sub_shapes):
+        raise ValueError("Isometric split requires two nonempty halves")
 
-    For horizontal movement (dx != 0):
-    - Sub-shape with smaller column values goes to negative dx (left)
-    - Sub-shape with larger column values goes to positive dx (right)
-
-    For vertical movement (dy != 0):
-    - Sub-shape with smaller row values goes to negative dy (up)
-    - Sub-shape with larger row values goes to positive dy (down)
-    """
-    dx, dy = pos_direction
-
-    if dx != 0:  # Horizontal movement
-        # Sort sub-shapes by their minimum column value (leftmost position)
-        sorted_shapes_with_pos = []
-        for shape in sub_shapes:
-            min_col = min(col for row, col in shape)
-            sorted_shapes_with_pos.append((min_col, shape))
-
-        # Sort by column position: smaller column = left, larger column = right
-        sorted_shapes_with_pos.sort(key=lambda x: x[0])
-
-        # Assign: left shape goes to negative direction (left), right shape goes to positive direction (right)
-        left_shape = sorted_shapes_with_pos[0][1]
-        right_shape = sorted_shapes_with_pos[1][1]
-
-        # Final positions: [pos_direction, neg_direction]
-        # For horizontal: pos_direction is right, neg_direction is left
-        assigned_shapes = [right_shape, left_shape]  # right shape goes right, left shape goes left
-        # Reorder final_positions to match shape assignments: [pos_direction, neg_direction]
-        assigned_positions = [final_positions[0], final_positions[1]]
-
-    elif dy != 0:  # Vertical movement
-        # Sort sub-shapes by their minimum row value (topmost position)
-        sorted_shapes_with_pos = []
-        for shape in sub_shapes:
-            min_row = min(row for row, col in shape)
-            sorted_shapes_with_pos.append((min_row, shape))
-
-        # Sort by row position: smaller row = top, larger row = bottom
-        sorted_shapes_with_pos.sort(key=lambda x: x[0])
-
-        # Assign: top shape goes to negative direction (up), bottom shape goes to positive direction (down)
-        top_shape = sorted_shapes_with_pos[0][1]
-        bottom_shape = sorted_shapes_with_pos[1][1]
-
-        # Final positions: [pos_direction, neg_direction]
-        # For vertical: pos_direction is down, neg_direction is up
-        assigned_shapes = [bottom_shape, top_shape]  # bottom shape goes down, top shape goes up
-        # Reorder final_positions to match shape assignments: [pos_direction, neg_direction]
-        assigned_positions = [final_positions[0], final_positions[1]]
-
-    else:
-        # This shouldn't happen as we validate steps, but fallback to original order
-        logger.warning("Invalid direction for shape assignment, using original order")
-        assigned_shapes = sub_shapes
-        assigned_positions = final_positions
-
+    axis = 0 if row_delta else 1
+    delta = pos_direction[axis]
+    ordered = sorted(sub_shapes, key=lambda shape: min(cell[axis] for cell in shape))
+    # The higher-coordinate half moves toward increasing coordinates, regardless
+    # of the order returned by shape partitioning or the sign supplied by callers.
+    assigned_shapes = list(reversed(ordered)) if delta > 0 else ordered
     logger.debug(f"Assigned shapes to directions: pos_dir={pos_direction}, neg_dir={neg_direction}")
-    return assigned_shapes, assigned_positions
+    return assigned_shapes, final_positions
 
 
 def _split_shape_equally(shape: Set[Tuple[int, int]], num_parts: int, dx: int = 0, dy: int = 0, logger=None) -> List[Set[Tuple[int, int]]]:
@@ -3489,6 +3581,10 @@ def _create_extraction_frame(
     logger
 ) -> np.ndarray:
     """Create a single frame for the extraction process with proper layering."""
+    _validate_extraction_trajectory_bounds(
+        reservoir_droplet.id, new_droplet.shape, [new_droplet_position],
+        matrix_shape, new_droplet_id=new_droplet.id,
+    )
     # Start with the last frame from new_plan (input matrix)
     if new_plan.frames:
         frame_matrix = new_plan.frames[-1].copy()
@@ -3652,12 +3748,10 @@ def _generate_isometric_split_step(
         sub_droplets.append(sub_droplet)
         sub_droplet_ids.append(droplet_id)
 
-        # Initialize trajectory at subdroplet's origin position
-        # If trajectory already exists (from previous steps), continue it; otherwise start new
-        current_position = sub_origin
+        # Trajectories are indexed by plan frame, including frames before birth
+        # (where this child is inactive). The split frame is appended below.
         if droplet_id not in new_plan.droplet_trajectories:
-            new_plan.droplet_trajectories[droplet_id] = [current_position]
-        # Note: If trajectory already exists, we continue from the last position
+            new_plan.droplet_trajectories[droplet_id] = [sub_origin] * len(new_plan.frames)
 
         logger.debug(f"Created subdroplet {droplet_id} with {len(sub_shape)} electrodes")
 

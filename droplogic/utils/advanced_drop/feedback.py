@@ -349,13 +349,13 @@ class DropletPositionValidator:
         self.logger.info("Verification voltage snapshot: commanded=%s, measured=%s", commanded, values)
         return list(commanded)
 
-    def _apply_matrix_voltage_profile(self, values: List[int], name: str) -> List[int]:
+    def _apply_matrix_voltage_profile(self, values: List[int], name: str, *, tolerance: Optional[float] = None) -> List[int]:
         from ...hardware.modules.electrode_matrix.voltage_profiles import enforce_voltage_profile
         try:
             observed = enforce_voltage_profile(
                 self._set_matrix_voltage_profile,
                 lambda: self._read_matrix_voltage_profile(single_attempt=True),
-                values, name=name,
+                values, name=name, **({"tolerance": tolerance} if tolerance is not None else {}),
             )
             self.logger.info("Verification voltage confirmed: %s target=%s, measured=%s", name, values, observed)
             return observed

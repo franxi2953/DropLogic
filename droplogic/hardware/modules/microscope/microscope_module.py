@@ -42,6 +42,12 @@ class MicroscopeModule:
     def capture_fresh_frame(self, exposure_time, timeout_seconds=10.0):
         """Capture after a fresh acquisition boundary; return image and timing evidence."""
         return self.microscope.capture_fresh_frame(exposure_time, timeout_seconds)
+
+    def frame_after(self, sequence, timeout_seconds=2.0):
+        return self.microscope.frame_after(sequence, timeout_seconds)
+
+    def acquisition_status(self):
+        return self.microscope.acquisition_status()
     def set_parameter(self, param_type, node_name, node_value):
         """Sets a microscope parameter."""
         self.microscope.set_parameter(param_type, node_name, node_value)

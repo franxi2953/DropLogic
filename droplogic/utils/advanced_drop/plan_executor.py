@@ -1620,24 +1620,13 @@ class PlanExecutor:
                 trajectory = trajectories[droplet.id]
                 if frame_idx < len(trajectory):
                     current_pos = trajectory[frame_idx]
-                    if frame_idx > 0 and frame_idx < len(trajectory):
+                    if frame_idx > 0:
                         prev_pos = trajectory[frame_idx - 1]
                         if current_pos != prev_pos:
                             moved_droplets.append((droplet.id, current_pos))
-                        elif frame_idx == 0:
-                        # For the first frame, consider all active droplets as "moved" (from initial state)
-                            moved_droplets.append((droplet.id, current_pos))
 
-        # If no droplets moved, select any active droplet to follow
-        if not moved_droplets and active_droplets:
-            # Select the first active droplet
-            first_droplet = active_droplets[0]
-            if first_droplet.id in trajectories:
-                trajectory = trajectories[first_droplet.id]
-                if frame_idx < len(trajectory):
-                    target_position = trajectory[frame_idx]
-                    moved_droplets.append((first_droplet.id, target_position))
-
+        # When no active droplet changed position, keep the current microscope
+        # field. Do not choose an arbitrary first droplet as a focus target.
         if not moved_droplets:
             return
 

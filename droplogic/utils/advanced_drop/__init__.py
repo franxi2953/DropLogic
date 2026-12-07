@@ -533,6 +533,21 @@ class AdvancedDrop:
         )[:keep_frames]
         plan.event_id_per_frame = list(getattr(plan, "event_id_per_frame", []) or [])[:keep_frames]
 
+        # Keep object-level lifecycle flags aligned with the retained plan.
+        # Trimming an unexecuted cleanup frame restores the droplets that were
+        # active in the preceding frame; without this, summaries (which use
+        # the plan) and delete_droplet (which checks the object flag) disagree.
+        droplets = getattr(self, "droplets", None)
+        if droplets is not None and plan.active_droplets_per_frame:
+            active_ids = {
+                int(value) for value in (plan.active_droplets_per_frame[-1] or [])
+            }
+            for droplet in droplets:
+                try:
+                    droplet.active = int(droplet.id) in active_ids
+                except (TypeError, ValueError):
+                    continue
+
         trajectories = getattr(plan, "droplet_trajectories", {}) or {}
         for droplet_id, trajectory in list(trajectories.items()):
             if trajectory is None:
@@ -1506,8 +1521,8 @@ class AdvancedDrop:
             self.plan = new_plan
 
         # Update internal state - preserve DropletList type
-        self.droplets.clear()
-        self.droplets.extend(updated_droplets)
+        self.droplets.replace_after_operation(updated_droplets, parent_ids=[droplet_id])
+        self.droplets.record_transient_products(new_plan, parent_ids=[droplet_id])
 
         # Return IDs of newly created droplets
         new_ids = [d.id for d in updated_droplets if d.id not in original_ids]
@@ -1663,7 +1678,8 @@ class AdvancedDrop:
                 self.plan,
                 forced_width=forced_width,
                 forced_height=forced_height,
-                hold_final_position=hold_final_position
+                hold_final_position=hold_final_position,
+                reserved_droplet_ids=pre_ids,
             )
         except Exception:
             _restore_pre_merge_state()
@@ -1717,6 +1733,8 @@ class AdvancedDrop:
 
         # Replace internal droplet list with the updated one (preserve type).
         self.droplets.clear()
+        updated_ids = {d.id for d in updated_droplets}
+        self.droplets.extend(d for d in pre_droplets if d.id not in updated_ids)
         self.droplets.extend(updated_droplets)
         # When merging into an existing target, that target is the product,
         # not one of its own ancestors.  The previous code appended it to

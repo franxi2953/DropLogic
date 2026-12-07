@@ -6,6 +6,8 @@ import time
 # present on this matrix and must remain zero or SetVolt/InquireVolt fails.
 DEFAULT_INITIAL_VOLTAGE_PROFILE = (60, 55, 0, 0, 0, 0, 0, 0, 0)
 VOLTAGE_TOLERANCE = 3
+# Movement must start only after RunVoltage is confirmed within this tighter window.
+EXECUTION_VOLTAGE_TOLERANCE = 2
 # The controller can need several seconds to settle after a SetVolt command.
 # A profile is written once per 15-second confirmation window for at most 60 s.
 VOLTAGE_RETRY_DELAYS = (1.0, 5.0, 10.0)

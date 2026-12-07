@@ -164,8 +164,32 @@ class DropletList(list):
         the logical droplet is removed from the active set.
         """
         self._invalidate_verification()
+        plan = getattr(self.parent, "plan", None)
+        planned_active_ids = None
+        if plan is not None and getattr(plan, "active_droplets_per_frame", None):
+            try:
+                planned_active_ids = {
+                    int(value) for value in (plan.active_droplets_per_frame[-1] or [])
+                }
+            except (TypeError, ValueError):
+                planned_active_ids = None
         for droplet in self:
-            if droplet.id == droplet_id and getattr(droplet, "active", True) and droplet in self.active_droplets():
+            try:
+                droplet_numeric_id = int(droplet.id)
+                same_id = droplet_numeric_id == int(droplet_id)
+            except (TypeError, ValueError):
+                droplet_numeric_id = None
+                same_id = droplet.id == droplet_id
+            # The last planned frame is authoritative for the current logical
+            # population. A tail trim can remove an unexecuted cleanup frame
+            # while leaving the record's historical ``active`` flag false;
+            # allow deletion to reconcile that stale flag with the plan.
+            in_current_plan = (
+                planned_active_ids is not None
+                and droplet_numeric_id is not None
+                and droplet_numeric_id in planned_active_ids
+            )
+            if same_id and (getattr(droplet, "active", True) or in_current_plan) and droplet in self.active_droplets():
                 droplet.active = False
                 self._append_delete_frame(droplet, persist_electrodes=persist_electrodes)
                 self.system.logger.info(f"Inactivated droplet {droplet_id}")
@@ -287,6 +311,29 @@ class DropletList(list):
             active_ids = {int(value) for value in plan.active_droplets_per_frame[-1] or []}
             return [droplet for droplet in self if int(droplet.id) in active_ids]
         return [droplet for droplet in self if getattr(droplet, "active", True)]
+
+    def replace_after_operation(self, updated_droplets, parent_ids=()):
+        """Keep inactive ancestors and metadata while installing operation products."""
+        previous = {int(d.id): d for d in self}
+        updated = list(updated_droplets)
+        updated_ids = {int(d.id) for d in updated}
+        plan = getattr(self.parent, "plan", None)
+        live_ids = {int(value) for value in plan.active_droplets_per_frame[-1]} if plan and plan.active_droplets_per_frame else {int(d.id) for d in updated if d.active}
+        parents = list(dict.fromkeys(int(value) for value in parent_ids))
+        for droplet in updated:
+            old = previous.get(int(droplet.id))
+            if old is not None:
+                for name in ("name", "description", "parent", "parent_ids"):
+                    value = getattr(old, name)
+                    setattr(droplet, name, list(value) if name == "parent_ids" else value)
+            else:
+                droplet.parent_ids = [value for value in parents if value != int(droplet.id)]
+                droplet.parent = droplet.parent_ids[0] if droplet.parent_ids else None
+            droplet.active = int(droplet.id) in live_ids
+        historical = [droplet for key, droplet in previous.items() if key not in updated_ids]
+        for droplet in historical:
+            droplet.active = False
+        self[:] = historical + updated
 
     def record_transient_products(self, plan, parent_ids=()):
         known_ids = {int(droplet.id) for droplet in self}
@@ -456,21 +503,57 @@ class DropletList(list):
         return created_droplets
 
     def get_droplets_summary(self):
-        """Get a summary of all current droplets and their status."""
-        active_ids = set()
+        """Summarize registered droplets with planned and applied state kept separate.
+
+        ``active`` remains the planned state because append operations extend the
+        last planned frame.  The executor state is exposed separately so callers
+        can see what is physically applied without mistaking it for the state that
+        the next planning operation should append to.
+        """
         plan = getattr(self.parent, "plan", None)
+        planned_active_ids = set()
         if plan is not None and getattr(plan, "active_droplets_per_frame", None):
             try:
-                active_ids = set(plan.active_droplets_per_frame[-1] or [])
+                planned_active_ids = set(plan.active_droplets_per_frame[-1] or [])
             except Exception:
-                active_ids = set()
+                planned_active_ids = set()
         else:
-            active_ids = {droplet.id for droplet in self if getattr(droplet, "active", True)}
+            planned_active_ids = {
+                droplet.id for droplet in self if getattr(droplet, "active", True)
+            }
+
+        executor = getattr(self.parent, "executor", None)
+        executed_frame_index = getattr(executor, "last_applied_frame_index", None)
+        executed_ids_value = getattr(executor, "last_applied_frame_active_droplet_ids", None)
+        # An executor-created empty ID list is not evidence that frame 0 was
+        # applied; the index is the authoritative marker for applied state.
+        executed_state_available = executed_frame_index is not None
+        executed_active_ids = set(executed_ids_value or []) if executed_state_available else set()
+        planned_frame_index = (
+            len(plan.frames) - 1 if plan is not None and getattr(plan, "frames", None) else None
+        )
+        pending_frame_count = (
+            max(0, planned_frame_index - executed_frame_index)
+            if isinstance(planned_frame_index, int) and isinstance(executed_frame_index, int)
+            else (
+                planned_frame_index + 1
+                if isinstance(planned_frame_index, int)
+                and getattr(self.parent, "executor", None) is not None
+                and not executed_state_available
+                else None
+            )
+        )
         summary = {
             'total_droplets': len(self),
-            'active_droplet_ids': sorted(active_ids),
-            'active_source': 'last_planned_frame' if plan is not None and plan.frames else 'no_plan_frame',
-            'planned_frame_index': len(plan.frames) - 1 if plan is not None and plan.frames else None,
+            # Compatibility: append/planning operations use the planned state.
+            'active_droplet_ids': sorted(planned_active_ids),
+            'planned_active_droplet_ids': sorted(planned_active_ids),
+            'executed_active_droplet_ids': sorted(executed_active_ids) if executed_state_available else None,
+            'active_source': 'last_planned_frame' if planned_frame_index is not None else 'registered_flags',
+            'planned_frame_index': planned_frame_index,
+            'executed_frame_index': executed_frame_index,
+            'pending_frame_count': pending_frame_count,
+            'state_semantics': 'active_is_planned; executed_active_droplet_ids_is_last_applied',
             'droplets': [],
             'has_plan': self.parent.plan is not None
         }
@@ -478,7 +561,10 @@ class DropletList(list):
         for droplet in self:
             droplet_info = {
                 'id': droplet.id,
-                'active': droplet.id in active_ids,
+                # ``active`` is intentionally planned for append compatibility.
+                'active': droplet.id in planned_active_ids,
+                'planned_active': droplet.id in planned_active_ids,
+                'executed_active': (droplet.id in executed_active_ids) if executed_state_available else None,
                 'current_position': droplet.origin_corner,
                 'registered_position': droplet.origin_corner,
                 'target_position': droplet.target_corner,

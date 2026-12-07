@@ -6,6 +6,7 @@ import cv2
 import time
 import threading
 from droplogic.utils.logging_config import setup_droplogic_logger
+from droplogic.hardware.modules.camera.frame_acquisition import FrameAcquisition
 
 # Dynamically inject the vendored mvs_camera Python wrappers
 from droplogic.utils.native_runtime import inject_vendor_python_path
@@ -34,6 +35,7 @@ class CameraV1:
         self._is_grabbing = False
         self._closed = False
         self.last_frame_metadata = {}
+        self.acquisition = None
 
         try:
             self.device_list = self.enum_devices()
@@ -105,6 +107,10 @@ class CameraV1:
                 if ret != 0:
                     raise RuntimeError(f"Failed to start grabbing: {parse_mvs_error(ret)}")
                 self._is_grabbing = True
+                self.acquisition = FrameAcquisition(
+                    self._read_preview_frame,
+                    name=f"CameraCapture-{device_index}",
+                )
                 self.logger.info(
                     f"Started grabbing on camera {device_index} (attempt {attempt}/{max_attempts})"
                 )
@@ -145,6 +151,10 @@ class CameraV1:
             pass
 
     def set_exposure_auto(self, enable=False):
+        with self.capture_lock:
+            return self._set_exposure_auto_locked(enable)
+
+    def _set_exposure_auto_locked(self, enable=False):
         """Enables or disables auto exposure mode."""
         try:
             # print(f"[INFO] Setting auto exposure to {'ON' if enable else 'OFF'}")
@@ -159,6 +169,10 @@ class CameraV1:
             pass  
 
     def set_parameter(self, param_type, node_name, node_value):
+        with self.capture_lock:
+            return self._set_parameter_locked(param_type, node_name, node_value)
+
+    def _set_parameter_locked(self, param_type, node_name, node_value):
         """Sets camera parameters like exposure time, gain, resolution, frame rate."""
         try:
             if param_type == "float_value":
@@ -178,6 +192,10 @@ class CameraV1:
             pass  
 
     def get_parameter(self, param_type, node_name):
+        with self.capture_lock:
+            return self._get_parameter_locked(param_type, node_name)
+
+    def _get_parameter_locked(self, param_type, node_name):
         """Gets a camera parameter value."""
         try:
             if param_type == "float_value":
@@ -222,6 +240,39 @@ class CameraV1:
         return clear(self.cam.handle)
 
     def capture_fresh_frame(self, exposure_time, timeout_seconds=10.0):
+        acquisition = getattr(self, "acquisition", None)
+        if acquisition is None:
+            return self._capture_fresh_frame_direct(exposure_time, timeout_seconds)
+        exposure_seconds = float(exposure_time) / 1_000_000.0
+        timeout = max(float(timeout_seconds), 2 * exposure_seconds + 5.0) + 2.0
+        packet = acquisition.capture_fresh(
+            lambda: self._capture_fresh_frame_direct(exposure_time, timeout_seconds),
+            timeout=timeout,
+        )
+        evidence = {**packet.metadata, "frame_id": packet.frame_id}
+        self.last_frame_metadata = dict(evidence)
+        return np.array(packet.image, copy=True), evidence
+
+    def frame_after(self, sequence: int, timeout_seconds: float = 2.0):
+        """Return a new complete frame packet, or None on timeout."""
+        acquisition = getattr(self, "acquisition", None)
+        if acquisition is None:
+            return None
+        return acquisition.latest_after(sequence, timeout_seconds)
+
+    def acquisition_status(self):
+        acquisition = getattr(self, "acquisition", None)
+        return {
+            "available": acquisition is not None,
+            "sequence": acquisition.sequence if acquisition is not None else 0,
+            "measurement_active": acquisition.measurement_active if acquisition is not None else False,
+        }
+
+    def _read_preview_frame(self):
+        frame = self._capture_image_sdk(timeout_ms=1000)
+        return frame, dict(self.last_frame_metadata)
+
+    def _capture_fresh_frame_direct(self, exposure_time, timeout_seconds=10.0):
         """Return a complete post-boundary exposure and its provenance.
 
         The SDK queue is cleared while acquisition is running. One in-flight
@@ -256,29 +307,37 @@ class CameraV1:
             boundary = time.monotonic()
             deadline = boundary + timeout
             records = []
-            for _ in range(2):
+            arrivals = []
+            while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError(
-                        f"Fresh camera acquisition exceeded {timeout:.2f}s"
+                        f"Fresh camera acquisition exceeded {timeout:.2f}s "
+                        f"after discarding {len(records)} frames"
                     )
-                frame = self.capture_image(timeout_ms=max(1, int(remaining * 1000)))
+                capture = (
+                    self._capture_image_sdk
+                    if getattr(self, "acquisition", None) is not None
+                    else self.capture_image
+                )
+                frame = capture(timeout_ms=max(1, int(remaining * 1000)))
                 if frame is None:
                     raise TimeoutError(
                         f"No fresh camera frame within {timeout:.2f}s "
                         f"(exposure={exposure_time} us)"
                     )
                 records.append(dict(self.last_frame_metadata))
-            elapsed = time.monotonic() - boundary
-            if elapsed + 0.01 < exposure_seconds:
-                raise RuntimeError(
-                    "Camera returned frames too early for a fresh exposure: "
-                    f"{elapsed:.3f}s < {exposure_seconds:.3f}s"
-                )
-            if records[0].get("frame_number") == records[1].get("frame_number"):
-                raise RuntimeError(
-                    "Camera returned a duplicate frame after clearing the acquisition buffer"
-                )
+                arrivals.append(time.monotonic())
+                if len(records) < 2:
+                    continue
+                elapsed = time.monotonic() - boundary
+                if elapsed + 0.01 < exposure_seconds:
+                    continue
+                if arrivals[-1] - arrivals[-2] + 0.01 < exposure_seconds:
+                    continue
+                if records[-2].get("frame_number") == records[-1].get("frame_number"):
+                    continue
+                break
             frame_exposure = records[-1].get("frame_exposure_time_us", 0)
             if frame_exposure > 0 and abs(frame_exposure - float(exposure_time)) > max(
                 10, float(exposure_time) * 0.01
@@ -294,11 +353,37 @@ class CameraV1:
                 "received_unix": time.time(),
                 "elapsed_seconds": elapsed,
                 "exposure_time_us": float(actual),
-                "discarded_frames": 1,
+                "discarded_frames": len(records) - 1,
                 **records[-1],
             }
 
     def capture_image(
+        self,
+        save_path="results/0.bmp",
+        display=False,
+        save=False,
+        timeout_ms=30000,
+    ):
+        acquisition = getattr(self, "acquisition", None)
+        if acquisition is None:
+            return self._capture_image_sdk(save_path, display, save, timeout_ms)
+        sequence = acquisition.sequence
+        packet = acquisition.latest_after(sequence, max(0, timeout_ms) / 1000.0)
+        if packet is None:
+            return None
+        image = np.array(packet.image, copy=True)
+        self.last_frame_metadata = {**packet.metadata, "frame_id": packet.frame_id}
+        if save:
+            from droplogic.output_paths import output_path
+            save_path = str(output_path("captures", save_path))
+            os.makedirs(os.path.dirname(save_path), exist_ok=True)
+            cv2.imwrite(save_path, image)
+        if display:
+            cv2.imshow("Captured Image", image)
+            cv2.waitKey(1)
+        return image
+
+    def _capture_image_sdk(
         self,
         save_path="results/0.bmp",
         display=False,
@@ -399,6 +484,10 @@ class CameraV1:
         """Closes the camera safely."""
         if getattr(self, "_closed", False):
             return
+        acquisition = getattr(self, "acquisition", None)
+        if acquisition is not None:
+            acquisition.stop()
+            self.acquisition = None
         self._closed = True
         try:
             if self.cam:

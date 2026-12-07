@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from io import TextIOWrapper
-from typing import Any, Callable, Dict, List, Optional, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar, Union
 
 
 _T = TypeVar("_T")
@@ -397,7 +397,16 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         wait_for_queue: bool = False,
         queue_timeout_seconds: float = 5.0,
     ) -> Dict[str, Any]:
-        """Set logical matrix cells: -1 forbidden, 0 clean/off, 1 permanent ON."""
+        """Exceptional raw matrix write for explicitly operator-supervised debugging only.
+
+        Do not use for normal reservoir loading, activation, droplet transport,
+        extraction, or mixing. Create/plan droplets, then execute their frames
+        with execute_segment_to_breakpoint; creation-only activation is valid.
+        This writes matrix state directly and can affect hardware, bypassing
+        plan frames and executor history. It is not plan execution or evidence
+        that a planned droplet operation completed. Do not use as a fallback
+        for a failed plan. Values: -1 forbidden, 0 clean/off, 1 permanent ON.
+        """
         return _runtime_call(
             runtime.set_matrix_cells,
             value=value,
@@ -487,9 +496,10 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
 
     @mcp.tool()
     def select_guide_context(paths: List[str], reason: str) -> Dict[str, Any]:
-        """Select one to five agent-guide/NN-*.md shards for the next model turn.
+        """Select relevant agent-guide/NN-*.md shards in priority order for the next model turn.
 
         agent-guide.md is a pinned entrypoint loaded automatically and must never be selected.
+        The consuming Harness applies its context budget; this tool has no guide-count cap.
         """
         return _runtime_call(runtime.select_guide_context, paths, reason)
 
@@ -955,6 +965,11 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         return _runtime_call(runtime.cancel_melting_curve_capture)
 
     @mcp.tool()
+    def resume_melting_curve_capture() -> Dict[str, Any]:
+        """Resume a paused capture from the first unfinished step."""
+        return _runtime_call(runtime.resume_melting_curve_capture)
+
+    @mcp.tool()
     def create_droplet(
         droplet_id: int,
         origin: List[int],
@@ -973,6 +988,17 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
 
         Use origin=[row,col]; target defaults to origin. New droplets start with
         verified=null; verification is written only by verify_droplets.
+        At the chosen matrix location, origin/target identify the rectangular
+        droplet's own upper-left electrode, not the matrix origin: height extends down
+        through row+height-1; width extends right through col+width-1.
+        shape contains relative [row,col] offsets instead of width/height.
+        The full origin and target footprints must fit the matrix. Reserve clear
+        space around the entire footprint for vital_space and cartridge rules.
+        Choose injection/loading locations from the loaded cartridge input_holes.
+        Out-of-bounds geometry is an error: no droplet or plan frame is created.
+        Creation also rejects overlap with active droplets or either vital_space
+        in the preceding plan frame. Use plan_reservoir_extraction for products
+        taken from a reservoir; creation is not extraction.
         """
         return _runtime_call(
             runtime.create_droplet,
@@ -1010,7 +1036,22 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
 
     @mcp.tool()
     def add_droplets(droplets: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Create multiple logical droplets. Each entry needs id/droplet_id and origin=[row,col]; optional name and description preserve context for later agents."""
+        """Create multiple logical droplets; each entry needs id/droplet_id and origin=[row,col].
+
+        Optional target defaults to origin; specify positive width AND height,
+        or shape as relative [row,col] offsets; omit both for one electrode.
+        At the chosen location, origin/target identify each rectangular droplet's
+        own upper-left electrode, not the matrix origin. height extends down
+        through row+height-1 and width right through col+width-1. Reserve room
+        for the entire footprint, vital_space, and cartridge loading margins.
+        Choose injection/loading locations from the loaded cartridge input_holes.
+        If any origin or target footprint leaves the matrix, the entire batch
+        is rejected before creation: no droplets or plan frames are added.
+        Overlap with active droplets or either vital_space in the preceding plan
+        frame, or another batch entry, also rejects the complete batch.
+        Use plan_reservoir_extraction for products taken from a reservoir.
+        Optional name and description preserve context for later agents.
+        """
         return _runtime_call(runtime.add_droplets, droplets)
 
     @mcp.tool()
@@ -1134,13 +1175,13 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
     @mcp.tool()
     def plan_reservoir_extraction(
         reservoir_droplet_id: int,
-        split_mode: str = "linear",
+        split_mode: str = "1to2",
         steps: Optional[List[int]] = None,
-        split_size: Optional[Any] = None,
+        split_size: Optional[Union[Tuple[int, int], List[Tuple[int, int]]]] = None,
         split_anchor: str = "edge_center",
         split_offset: Optional[List[int]] = None,
         new_droplet_id: Optional[int] = None,
-        halo_size: int = 0,
+        halo_size: int = 2,
         separation_steps: int = 3,
         linear_drops_number: Optional[int] = None,
         linear_offset: Optional[int] = None,
@@ -1154,7 +1195,33 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         background: bool = False,
         options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Plan extraction from a reservoir; does not execute hardware."""
+        """Plan extraction from a reservoir; does not execute hardware.
+
+        Args:
+            reservoir_droplet_id: ID of the source reservoir.
+            split_mode: Extraction mode: ``1to2``, ``1to3``, or ``linear``.
+            steps: Row and column travel offsets for ``1to2`` or ``1to3``.
+            split_size: Requested product footprint. Use ``[height, width]``
+                for a rectangle, or ``[[row, col], ...]`` for explicit cells
+                relative to the product footprint, e.g.
+                ``[[0, 0], [0, 1], [1, 0]]`` for a 3-electrode L shape.
+                These are not absolute matrix coordinates. In ``1to2``, this
+                is the extracted product size, not the number of pieces and
+                not an argument to ``plan_isometric_split``.
+            split_anchor: ``edge_center`` (default) places the normalized
+                shape at the centre of the reservoir edge selected by
+                ``steps``; ``exact`` uses ``split_offset`` as its reservoir
+                relative top-left.
+            split_offset: With ``edge_center``, a reservoir-relative
+                ``[row, column]`` adjustment into the reservoir. For
+                ``steps=[0,8]`` use ``[0,-2]`` to start two columns inward;
+                for west, south, north use ``[0,2]``, ``[-2,0]``,
+                ``[2,0]`` respectively. Keep the complete shape inside the
+                reservoir.
+            new_droplet_id: Optional ID for the extracted product.
+            halo_size: Inactive halo around the product during ``1to2``.
+            separation_steps: Separation distance for ``1to3``.
+        """
         return _runtime_call(
             runtime.plan_reservoir_extraction,
             reservoir_droplet_id=reservoir_droplet_id,
@@ -1596,9 +1663,18 @@ def build_server(runtime: DropLogicMCPRuntime, host: str = "127.0.0.1", port: in
         return _runtime_call(runtime.resume_plan, allow_failed_plan)
 
     @mcp.tool()
-    def stop_plan() -> Dict[str, Any]:
-        """Stop PlanExecutor."""
-        return _runtime_call(runtime.stop_plan)
+    def replay_plan_from_frame(frame_number: int, frame_delay: float = 1.0) -> Dict[str, Any]:
+        """Replay an already executed plan section from a zero-based frame index. Physical droplets are not rewound."""
+        return _runtime_call(runtime.replay_plan_from_frame, frame_number, frame_delay)
+
+    @mcp.tool()
+    def stop_plan(force_stop: bool = False) -> Dict[str, Any]:
+        """Abort PlanExecutor only when force_stop=true is explicitly requested.
+
+        Normal execution stops on its own at the end of the plan. Wait for the
+        terminal execution result; do not call this to finish a successful plan.
+        """
+        return _runtime_call(runtime.stop_plan, force_stop=force_stop)
 
     @mcp.tool()
     def executor_status() -> Dict[str, Any]:

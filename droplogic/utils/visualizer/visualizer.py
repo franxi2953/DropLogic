@@ -151,6 +151,9 @@ class StreamerVisualizer:
         self.processor_thread = None
         self.display_thread = None
         self._process_event = threading.Event()
+        self.raw_frame_id = None
+        self.proc_frame_id = None
+        self.render_sequence = 0
         self.host_platform = _resolve_host_platform(self.box)
         self._display_active = False
         self._headless_active = False
@@ -268,7 +271,14 @@ class StreamerVisualizer:
     def set_device(self, device):
         """Switch to a different capture device at runtime."""
         with self.frame_lock:
+            if self.device is device:
+                return
             self.device = device
+        self._process_event.set()
+
+    def refresh_overlay(self):
+        """Re-render the buffered image after an overlay setting changes."""
+        self._process_event.set()
 
     def set_processor(self, fn):
         """Install a new frame-processor callback.
@@ -279,6 +289,8 @@ class StreamerVisualizer:
         self._process_event.set()
 
     def _capture_loop(self):
+        last_device = None
+        last_source_sequence = 0
         while not self.flag_exit.is_set():
             with self.frame_lock:
                 dev = self.device
@@ -286,12 +298,24 @@ class StreamerVisualizer:
             if dev is not None:
                 capture_started = time.monotonic()
                 try:
-                    # Check if device has a capture_lock (like CameraV1)
-                    if hasattr(dev, 'capture_lock'):
+                    if dev is not last_device:
+                        last_device = dev
+                        last_source_sequence = 0
+                    frame_after = getattr(dev, "frame_after", None)
+                    if callable(frame_after):
+                        packet = frame_after(last_source_sequence, timeout_seconds=0.5)
+                        if packet is None:
+                            continue
+                        last_source_sequence = packet.sequence
+                        frame = np.array(packet.image, copy=True)
+                        frame_id = packet.frame_id
+                    elif hasattr(dev, 'capture_lock'):
                         with dev.capture_lock:
                             frame = dev.capture_image()
+                        frame_id = None
                     else:
                         frame = dev.capture_image()
+                        frame_id = None
                         # for debug show size of image
                         # print(f"Captured frame size: {frame.shape if frame is not None else 'None'}")
 
@@ -303,6 +327,7 @@ class StreamerVisualizer:
                         with self.frame_lock:
                             self.frame_sequence += 1
                             self.raw_frame = raw
+                            self.raw_frame_id = frame_id
                             self.raw_frame_updated_at = time.time()
                             self.last_capture_seconds = time.monotonic() - capture_started
                             self.max_capture_seconds = max(
@@ -340,9 +365,15 @@ class StreamerVisualizer:
 
             with self.frame_lock:
                 sequence = int(self.frame_sequence)
-                if sequence <= last_processed_sequence or self.raw_frame is None:
+                overlay_active = (
+                    self.coordinates or self.electrode_overlay
+                    or self.droplet_detection_overlay or self.condensate_detection_overlay
+                    or self.external_frame_processor is not None
+                )
+                if self.raw_frame is None or (sequence <= last_processed_sequence and not overlay_active):
                     continue
                 raw = self.raw_frame.copy()
+                frame_id = self.raw_frame_id
 
             try:
                 processing_started = time.monotonic()
@@ -356,6 +387,8 @@ class StreamerVisualizer:
                 if sequence >= self.proc_frame_sequence:
                     self.proc_frame = processed
                     self.proc_frame_sequence = sequence
+                    self.proc_frame_id = frame_id
+                    self.render_sequence += 1
                     self.proc_frame_updated_at = time.time()
                     self.last_processing_seconds = time.monotonic() - processing_started
                     self.max_processing_seconds = max(
@@ -920,41 +953,69 @@ class StreamerVisualizer:
         with self.frame_lock:
             return self.proc_frame.copy() if self.proc_frame is not None else None
 
+    def get_frame_snapshot(self, source="processed"):
+        """Return pixels and their version under the same frame lock."""
+        with self.frame_lock:
+            source = (source or "processed").lower()
+            use_processed = source != "raw" and self.proc_frame is not None
+            if source == "latest" and self.proc_frame_sequence < self.frame_sequence:
+                use_processed = False
+            frame = self.proc_frame if use_processed else self.raw_frame
+            metadata = {
+                "source": "processed" if use_processed else "raw",
+                "sequence": (
+                    int(self.render_sequence) if use_processed else int(self.frame_sequence)
+                ),
+                "frame_id": self.proc_frame_id if use_processed else self.raw_frame_id,
+                "updated_at": (
+                    self.proc_frame_updated_at if use_processed else self.raw_frame_updated_at
+                ),
+            }
+            return (frame.copy() if frame is not None else None), metadata
+
     def get_frame_metadata(self, source="latest"):
         source = (source or "latest").lower()
         with self.frame_lock:
             raw_sequence = int(self.frame_sequence)
             proc_sequence = int(self.proc_frame_sequence)
             if source == "processed":
-                sequence = proc_sequence
+                sequence = int(getattr(self, "render_sequence", proc_sequence))
                 updated_at = self.proc_frame_updated_at
+                frame_id = getattr(self, "proc_frame_id", None)
             elif source == "raw":
                 sequence = raw_sequence
                 updated_at = self.raw_frame_updated_at
+                frame_id = getattr(self, "raw_frame_id", None)
             elif source == "snapshot":
                 if self.proc_frame is not None:
-                    sequence = proc_sequence
+                    sequence = int(getattr(self, "render_sequence", proc_sequence))
                     updated_at = self.proc_frame_updated_at
                     source = "processed"
+                    frame_id = getattr(self, "proc_frame_id", None)
                 else:
                     sequence = raw_sequence
                     updated_at = self.raw_frame_updated_at
                     source = "raw"
+                    frame_id = getattr(self, "raw_frame_id", None)
             else:
                 if self.proc_frame is not None and proc_sequence >= raw_sequence:
-                    sequence = proc_sequence
+                    sequence = int(getattr(self, "render_sequence", proc_sequence))
                     updated_at = self.proc_frame_updated_at
                     source = "processed"
+                    frame_id = getattr(self, "proc_frame_id", None)
                 else:
                     sequence = raw_sequence
                     updated_at = self.raw_frame_updated_at
                     source = "raw"
+                    frame_id = getattr(self, "raw_frame_id", None)
             now = time.time()
             return {
                 "source": source,
                 "sequence": sequence,
+                "frame_id": frame_id,
                 "raw_sequence": raw_sequence,
                 "processed_sequence": proc_sequence,
+                "render_sequence": int(getattr(self, "render_sequence", proc_sequence)),
                 "updated_at": updated_at,
                 "raw_frame_age_seconds": (
                     max(0.0, now - self.raw_frame_updated_at)

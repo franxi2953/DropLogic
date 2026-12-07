@@ -212,6 +212,7 @@ def merge(
     forced_width: Optional[int] = None,
     forced_height: Optional[int] = None,
     hold_final_position: bool = False,
+    reserved_droplet_ids: Optional[Set[int]] = None,
 ) -> Tuple[List[Droplet], DropletPlan]:
 
     # logger
@@ -446,7 +447,14 @@ def merge(
     frame_count += 1
 
     # Active droplets: replace merging ids with future merged_id (compute id but don't create yet)
-    existing_ids_now = {d.id for d in droplets} | {int(did) for did in trajs}
+    # The caller may pass only active droplets. Reserve the historical registry
+    # and original plan IDs too; SIPP's routing plan may omit both.
+    existing_ids_now = (
+        {d.id for d in droplets}
+        | {int(did) for did in trajs}
+        | {int(did) for did in (reserved_droplet_ids or set())}
+        | {int(did) for did in (getattr(existing_plan, "droplet_trajectories", {}) or {})}
+    )
     merged_id_future = (target_droplet.id if update_existing and target_droplet is not None
                         else (max(existing_ids_now) + 1 if existing_ids_now else 1))
 

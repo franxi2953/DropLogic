@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 
 from droplogic.utils.hardware_utils.utils import pixels_to_volume_nl
+from .image_input import detector_bgr_frame
 
 
 def positive_number(value, name):
@@ -37,9 +38,7 @@ def measure_visible_droplets(frame, detections, microns_per_pixel, gap_height_mi
         raise ValueError("A non-empty microscope image is required")
     height, width = frame.shape[:2]
     polygons = getattr(detections, "segmentation_polygons", None)
-    annotated = frame.copy()
-    if annotated.ndim == 2:
-        annotated = cv2.cvtColor(annotated, cv2.COLOR_GRAY2BGR)
+    annotated = detector_bgr_frame(frame).copy()
     records = []
     for ordinal, raw_box in enumerate(detections.bounding_boxes):
         box = np.asarray(raw_box, dtype=float)

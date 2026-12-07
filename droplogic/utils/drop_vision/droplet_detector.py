@@ -13,6 +13,7 @@ from typing import List, Tuple, Dict, Optional, Union
 from dataclasses import dataclass
 
 from ..logging_config import setup_droplogic_logger
+from .image_input import detector_bgr_frame
 
 # Set up logger
 logger = setup_droplogic_logger('droplogic.drop_vision.droplet_detector')
@@ -108,7 +109,7 @@ class DropletDetector:
         Detect droplets in a given frame.
         
         Args:
-            frame: Input image as numpy array (BGR format)
+            frame: Monochrome or BGR image as a numpy array
             confidence_threshold: Override default confidence threshold
             return_annotated: Whether to return frame with bounding boxes drawn
             debug: If True, ensures at least some fake detections are returned for testing
@@ -133,6 +134,7 @@ class DropletDetector:
         conf_threshold = confidence_threshold or self.confidence_threshold
         
         try:
+            frame = detector_bgr_frame(frame)
             bounding_boxes = []
             confidences = []
             class_ids = []

@@ -52,7 +52,9 @@ def capture_result_for_agent(result: dict) -> dict:
         {
             **{key: droplet[key] for key in ("droplet_id", "moved", "errors") if key in droplet},
             "captures": [
-                {key: capture[key] for key in ("channel", "path") if key in capture}
+                {key: capture[key] for key in (
+                    "channel", "path", "capture_id", "capture_sequence", "frame_id"
+                ) if key in capture}
                 for capture in droplet.get("captures", [])
             ],
         }

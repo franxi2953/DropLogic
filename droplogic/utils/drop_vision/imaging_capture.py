@@ -162,6 +162,104 @@ def _wait_for_new_frames(
     return last
 
 
+def _channel_frame_sample(packet, exposure_time: int) -> Optional[np.ndarray]:
+    metadata = getattr(packet, "metadata", {}) or {}
+    observed = float(metadata.get("frame_exposure_time_us") or 0)
+    if observed > 0 and abs(observed - exposure_time) > max(10, exposure_time * 0.01):
+        return None
+    image = np.asarray(packet.image)
+    if image.size == 0:
+        return None
+    stride = max(1, min(image.shape[:2]) // 64)
+    sample = image[::stride, ::stride]
+    if sample.ndim == 3:
+        sample = sample.astype(np.float32).mean(axis=2)
+    return np.asarray(sample, dtype=np.float32)
+
+
+def _next_channel_frame(microscope, sequence: int, exposure_time: int,
+                        deadline: float) -> tuple[int, np.ndarray]:
+    while time.monotonic() < deadline:
+        packet = microscope.frame_after(sequence, max(0.01, deadline - time.monotonic()))
+        if packet is None:
+            break
+        sequence = packet.sequence
+        sample = _channel_frame_sample(packet, exposure_time)
+        if sample is not None:
+            return sequence, sample
+    raise TimeoutError("No short-exposure microscope frames arrived during filter transition")
+
+
+def _short_exposure_baseline(microscope, exposure_time: int, timeout: float) -> dict:
+    if not all(callable(getattr(microscope, name, None)) for name in
+               ("capture_fresh_frame", "frame_after", "acquisition_status")):
+        raise RuntimeError("Fresh microscope acquisition is required to verify filter movement")
+    _, evidence = microscope.capture_fresh_frame(exposure_time, timeout)
+    actual = float(evidence.get("exposure_time_us") or 0)
+    if abs(actual - exposure_time) > max(10, exposure_time * 0.01):
+        raise RuntimeError(f"Short exposure readback mismatch: requested={exposure_time} us, actual={actual} us")
+    sequence = int(microscope.acquisition_status().get("sequence") or 0)
+    deadline = time.monotonic() + max(2.0, timeout)
+    samples = []
+    differences = []
+    stable_pairs = 0
+    frames = 0
+    while time.monotonic() < deadline:
+        sequence, sample = _next_channel_frame(microscope, sequence, exposure_time, deadline)
+        frames += 1
+        if samples and sample.shape != samples[-1].shape:
+            raise RuntimeError("Microscope frame shape changed during filter baseline")
+        if samples:
+            difference = float(np.mean(np.abs(sample - samples[-1])))
+            stable_pairs = stable_pairs + 1 if difference <= 2.0 else 0
+            differences.append(difference)
+        samples.append(sample)
+        if stable_pairs >= 3:
+            noise = float(np.median(differences[-3:]))
+            return {"sequence": sequence, "image": np.median(np.stack(samples[-4:]), axis=0),
+                    "noise": noise, "frames_observed": frames}
+    raise TimeoutError(f"Short-exposure baseline did not stabilize within {timeout:g}s")
+
+
+def _wait_for_stable_channel_image(microscope, baseline: dict,
+                                   exposure_time: int, timeout: float) -> dict:
+    started = time.monotonic()
+    deadline = time.monotonic() + max(2.0, timeout)
+    sequence = baseline["sequence"]
+    reference = baseline["image"]
+    noise = baseline["noise"]
+    change_limit = max(3.0, noise * 5.0)
+    stable_limit = max(2.0, noise * 3.0)
+    previous = None
+    stable_pairs = 0
+    frames = 0
+    changed = False
+    while time.monotonic() < deadline:
+        try:
+            sequence, sample = _next_channel_frame(microscope, sequence, exposure_time, deadline)
+        except TimeoutError:
+            break
+        frames += 1
+        if sample.shape != reference.shape:
+            raise RuntimeError("Microscope frame shape changed during filter movement")
+        distance = float(np.mean(np.abs(sample - reference)))
+        if distance <= change_limit:
+            previous = None
+            stable_pairs = 0
+            continue
+        changed = True
+        difference = float(np.mean(np.abs(sample - previous))) if previous is not None else float("inf")
+        stable_pairs = stable_pairs + 1 if difference <= stable_limit else 0
+        previous = sample
+        if stable_pairs >= 3:
+            return {"observed_change": True, "stable_frames": stable_pairs + 1,
+                    "frames_observed": frames, "baseline_noise": round(noise, 3),
+                    "change_from_baseline": round(distance, 3),
+                    "settle_seconds": round(time.monotonic() - started, 3)}
+    reason = "did not stabilize" if changed else "produced no observable image change"
+    raise TimeoutError(f"Filter transition {reason} within {timeout:g}s at short exposure")
+
+
 def configure_capture_channel(
     system,
     channel: str,
@@ -172,25 +270,48 @@ def configure_capture_channel(
     frame_wait: float = 0.2,
     stabilization_wait: float = 0.2,
     queue_timeout: float = 10.0,
+    transition_metadata: Optional[dict] = None,
 ) -> None:
     """Apply microscope and light settings for one imaging channel."""
     if not (hasattr(system, "microscope") and system.microscope is not None):
         return
 
     started_at = time.time()
-    if coaxial_intensity > 0 or ring_intensity > 0:
-        _set_light_master(system, True)
+    previous_channel = (getattr(system, "state", {}) or {}).get("microscope_settings", {}).get("current_channel")
+    changing_channel = previous_channel != channel
+    short_exposure = min(50_000, int(exposure_time))
 
-    system.update_state("microscope_settings.current_channel", channel)
-    time.sleep(frame_wait)
     system.update_state("microscope_settings.auto_exposure", False)
-    time.sleep(frame_wait)
+    if changing_channel:
+        # Establish the short exposure before changing any light setting.
+        system.update_state("microscope_settings.exposure_time", short_exposure)
+        if not _wait_for_hardware_queue(system, timeout=queue_timeout, started_at=started_at):
+            raise RuntimeError("Timed out before microscope illumination change")
+        if coaxial_intensity > 0 or ring_intensity > 0:
+            _set_light_master(system, True)
+        # Establish the destination light and gain before sampling
+        # the old filter, so the only later image change is the wheel itself.
+        system.update_state("microscope_settings.gain", gain)
+        system.update_state("light_settings.coaxial_intensity", coaxial_intensity)
+        system.update_state("light_settings.ring_intensity", ring_intensity)
+        if not _wait_for_hardware_queue(system, timeout=queue_timeout, started_at=started_at):
+            raise RuntimeError("Timed out before microscope channel change")
+        baseline = _short_exposure_baseline(system.microscope, short_exposure, queue_timeout)
+        system.update_state("microscope_settings.current_channel", channel)
+        if not _wait_for_hardware_queue(system, timeout=queue_timeout, started_at=started_at):
+            raise RuntimeError("Timed out while changing microscope channel")
+        transition = _wait_for_stable_channel_image(
+            system.microscope, baseline, short_exposure, queue_timeout,
+        )
+        if transition_metadata is not None:
+            transition_metadata.update(transition)
     system.update_state("microscope_settings.exposure_time", exposure_time)
-    time.sleep(frame_wait)
-    system.update_state("microscope_settings.gain", gain)
-    time.sleep(frame_wait)
-    system.update_state("light_settings.coaxial_intensity", coaxial_intensity)
-    system.update_state("light_settings.ring_intensity", ring_intensity)
+    if not changing_channel:
+        if coaxial_intensity > 0 or ring_intensity > 0:
+            _set_light_master(system, True)
+        system.update_state("microscope_settings.gain", gain)
+        system.update_state("light_settings.coaxial_intensity", coaxial_intensity)
+        system.update_state("light_settings.ring_intensity", ring_intensity)
     if not _wait_for_hardware_queue(
         system, timeout=queue_timeout, started_at=started_at
     ):
@@ -261,24 +382,35 @@ def capture_channel_frame(
             "adapter before retrying; no preview/fallback image was saved."
         )
 
-    stabilization_wait = 1.0 if mode == "fluorescence" else frame_wait
-    configure_capture_channel(
-        system,
-        channel=channel,
-        exposure_time=exposure_time,
-        gain=gain,
-        coaxial_intensity=coaxial_intensity,
-        ring_intensity=ring_intensity,
-        frame_wait=frame_wait,
-        stabilization_wait=stabilization_wait,
-        queue_timeout=queue_timeout,
-    )
-
-    frame, evidence = fresh_capture(exposure_time, timeout_per_frame)
+    stabilization_wait = 0.0
+    for attempt in range(1, 11):
+        transition = {}
+        configure_capture_channel(
+            system,
+            channel=channel,
+            exposure_time=exposure_time,
+            gain=gain,
+            coaxial_intensity=coaxial_intensity,
+            ring_intensity=ring_intensity,
+            frame_wait=frame_wait,
+            stabilization_wait=stabilization_wait,
+            queue_timeout=queue_timeout,
+            transition_metadata=transition,
+        )
+        try:
+            frame, evidence = fresh_capture(exposure_time, timeout_per_frame)
+            break
+        except (RuntimeError, TimeoutError):
+            if attempt == 10:
+                raise
+            time.sleep(min(2.0, 0.25 * attempt))
     if frame is None or getattr(frame, "size", 0) == 0:
         raise RuntimeError("Fresh microscope acquisition returned an empty image")
     if capture_metadata is not None:
         capture_metadata.update(evidence)
+        if transition:
+            capture_metadata["channel_transition"] = transition
+        capture_metadata["attempts"] = attempt
     return frame
 
 

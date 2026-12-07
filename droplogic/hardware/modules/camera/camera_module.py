@@ -37,6 +37,12 @@ class CameraModule:
         """Capture after a fresh camera acquisition boundary."""
         return self.camera.capture_fresh_frame(exposure_time, timeout_seconds)
 
+    def frame_after(self, sequence, timeout_seconds=2.0):
+        return self.camera.frame_after(sequence, timeout_seconds)
+
+    def acquisition_status(self):
+        return self.camera.acquisition_status()
+
     ## ===================== PARAMETER SETTERS ===================== ##
 
     def set_parameter(self, param_type, node_name, node_value):

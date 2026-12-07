@@ -12,6 +12,7 @@ import http.server
 import inspect
 import json
 import logging
+import math
 import os
 import pickle
 import socket
@@ -23,6 +24,7 @@ import uuid
 from dataclasses import asdict, is_dataclass
 from contextlib import nullcontext
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import cv2
@@ -30,10 +32,21 @@ import numpy as np
 
 from .context_store import DropLogicMCPContextStore
 from droplogic.hardware.modules.front_panel import FrontPanelModule
+from droplogic.hardware.modules.electrode_matrix.voltage_profiles import (
+    EXECUTION_VOLTAGE_TOLERANCE,
+    VOLTAGE_TOLERANCE,
+    enforce_voltage_profile,
+    preset_voltage_values,
+)
 from droplogic.utils.advanced_drop.validation import (
     merge_failure_recommendation,
     validate_droplet_target_layout,
     validate_merge_target_layout,
+)
+from droplogic.utils.advanced_drop.common import (
+    check_vital_space_conflict,
+    create_droplet as make_advanced_droplet,
+    get_droplet_positions,
 )
 from droplogic.utils.advanced_drop.checkpoint import (
     droplet_from_data,
@@ -52,6 +65,7 @@ from droplogic.utils.drop_vision.imaging_capture import (
     move_stage_for_capture,
     snapshot_capture_settings,
 )
+from droplogic.utils.drop_vision.capture_events import CaptureEvents, save_image_atomic
 from droplogic.utils.drop_vision.droplet_volume import (
     measure_visible_droplets,
     positive_number,
@@ -315,7 +329,10 @@ class DropLogicMCPRuntime:
             self.snapshots_dir = os.path.join(self.capture_root, "visualizer_snapshots")
             os.makedirs(self.snapshots_dir, exist_ok=True)
         self.session_id = uuid.uuid4().hex[:12]
+        self.capture_events = CaptureEvents()
         self._lock = threading.RLock()
+        self._matrix_voltage_observation_lock = threading.RLock()
+        self._matrix_voltage_observation_cache = None
         self.context_dir = context_dir
         self.context = DropLogicMCPContextStore(system_name="boxmini", context_dir=context_dir)
         self.system = None
@@ -1241,6 +1258,12 @@ class DropLogicMCPRuntime:
         return executor
 
     def _attach_dashboard_scene_writer(self, system: Any) -> None:
+        executor = getattr(getattr(system, "advanced_drop", None), "executor", None)
+        if executor is not None:
+            from droplogic.mcp.execution_trace import AppliedFrameRecorder
+            previous = getattr(executor, "on_frame_applied", None)
+            if not isinstance(previous, AppliedFrameRecorder):
+                executor.on_frame_applied = AppliedFrameRecorder(self, executor, previous)
         if not self.dashboard_scene_path:
             return
         self._start_dashboard_scene_writer_thread()
@@ -1850,6 +1873,8 @@ class DropLogicMCPRuntime:
             "channels", "droplet_ids", "last_sample", "last_capture",
             "thread_alive", "recommended_wait_seconds", "next_check_after_seconds",
             "output_dir", "path", "mime_type",
+            "schedule_duration_seconds", "schedule_interval_seconds", "phase",
+            "elapsed_incubation_seconds", "remaining_incubation_seconds",
         )
         compact = {key: self.to_jsonable(status[key]) for key in keys if key in status}
         if "last_capture" in compact:
@@ -1864,8 +1889,10 @@ class DropLogicMCPRuntime:
                         key: self.to_jsonable(last[key])
                         for key in (
                             "index", "step_index", "target_c", "actual_c", "hold_seconds",
-                            "scheduled_elapsed_seconds", "samples_count", "sample_count", "capture_path",
-                            "ok", "error",
+                            "scheduled_elapsed_seconds", "capture_started_elapsed_seconds",
+                            "actual_elapsed_seconds",
+                            "cycle_elapsed_seconds", "final_cycle", "samples_count", "sample_count",
+                            "capture_path", "ok", "error",
                         ) if key in last
                     }
                     if "capture" in last:
@@ -1935,6 +1962,19 @@ class DropLogicMCPRuntime:
                 log_level=log_level or self.log_level,
                 reset_matrix=reset_matrix,
             )
+
+    def reload_presets(self) -> Dict[str, Any]:
+        """Reload saved presets only; preserve live hardware and experiment state."""
+        presets = self.require_system().refresh_presets()
+        return {
+            "ok": True,
+            "categories": sorted(presets),
+            "message": (
+                "Saved presets reloaded. Future preset-based operations use these "
+                "values; current hardware settings and running operations are unchanged."
+            ),
+        }
+
 
     def read_state(
         self,
@@ -2027,8 +2067,46 @@ class DropLogicMCPRuntime:
             include_hash=include_hash,
         )
 
-    def matrix_voltage_status(self) -> Dict[str, Any]:
-        """Return the active electrode matrix voltage channels when available."""
+    def matrix_voltage_status(self, fresh: bool = True) -> Dict[str, Any]:
+        """Read hardware, or share a measured telemetry sample for at most 1 s.
+
+        Execution/measurement guards keep the default fresh read. Dashboard and
+        CURRENT_STATE share bounded telemetry, never commanded fallback values.
+        """
+        with self._matrix_voltage_observation_lock:
+            system = self.require_system()
+            matrix_state = (getattr(system, "state", {}) or {}).get("electrode_matrix") or {}
+            driver = getattr(getattr(system, "electrode_matrix", None), "matrix", None)
+            command_key = (
+                id(system),
+                repr(matrix_state.get("voltage")),
+                repr(matrix_state.get("initial_voltages")),
+                repr(getattr(driver, "initialized_voltages", None)),
+            )
+            cached = self._matrix_voltage_observation_cache
+            if not fresh and cached is not None:
+                age = time.monotonic() - cached[0]
+                if cached[1] == command_key and 0 <= age < 1.0:
+                    result = copy.deepcopy(cached[2])
+                    result.update(cached=True, cache_age_seconds=round(age, 3))
+                    return result
+            for attempt in range(1 if fresh else 3):
+                result = self._read_matrix_voltage_status()
+                if result.get("ok") and result.get("source") == "hardware_query":
+                    result.update(measured_at=time.time(), cached=False, cache_age_seconds=0.0)
+                    self._matrix_voltage_observation_cache = (
+                        time.monotonic(), command_key, copy.deepcopy(result),
+                    )
+                    return result
+                if fresh or attempt == 2 or not result.get("error"):
+                    break
+                time.sleep((0.05, 0.1)[attempt])
+            # A failed read must never resurrect an older successful sample.
+            self._matrix_voltage_observation_cache = None
+            return result
+
+    def _read_matrix_voltage_status(self) -> Dict[str, Any]:
+        """Perform one native voltage read, preserving its failure status."""
         system = self.require_system()
         state = getattr(system, "state", {}) or {}
         matrix_state = state.get("electrode_matrix") if isinstance(state, dict) else {}
@@ -2428,6 +2506,8 @@ class DropLogicMCPRuntime:
                 for key in (
                     "id",
                     "active",
+                    "planned_active",
+                    "executed_active",
                     "current_position",
                     "registered_position",
                     "target_position",
@@ -2454,8 +2534,13 @@ class DropLogicMCPRuntime:
         compact = {
             "total_droplets": droplets.get("total_droplets"),
             "active_droplet_ids": active_ids,
+            "planned_active_droplet_ids": droplets.get("planned_active_droplet_ids", active_ids),
+            "executed_active_droplet_ids": droplets.get("executed_active_droplet_ids"),
             "active_source": droplets.get("active_source"),
             "planned_frame_index": droplets.get("planned_frame_index"),
+            "executed_frame_index": droplets.get("executed_frame_index"),
+            "pending_frame_count": droplets.get("pending_frame_count"),
+            "state_semantics": droplets.get("state_semantics"),
             "has_plan": droplets.get("has_plan"),
             "droplets": selected,
         }
@@ -3090,7 +3175,9 @@ class DropLogicMCPRuntime:
                 "frame_source": frame_source,
                 "reason": "No system loaded.",
             }
-        frame = self._get_visualizer_frame(system, visualizer, frame_source)
+        frame, frame_metadata = self._get_visualizer_frame_with_metadata(
+            system, visualizer, frame_source
+        )
         if frame is None:
             return {
                 "ok": False,
@@ -3129,6 +3216,10 @@ class DropLogicMCPRuntime:
             "format": ext,
             "mime_type": "image/jpeg" if ext == "jpg" else "image/png",
         }
+        if isinstance(frame_metadata, dict):
+            result["frame_id"] = frame_metadata.get("frame_id")
+            result["source_sequence"] = frame_metadata.get("sequence")
+            result["source_updated_at"] = frame_metadata.get("updated_at")
         if ext == "jpg" and image_quality is not None:
             result["image_quality"] = max(30, min(95, int(image_quality)))
 
@@ -3219,11 +3310,44 @@ class DropLogicMCPRuntime:
             def do_GET(self):
                 parsed = urllib.parse.urlparse(self.path)
                 if parsed.path in {"/", "/health"}:
+                    status = runtime.mjpeg_server_status()
+                    try:
+                        streamer = runtime._get_visualizer_instance(runtime.require_system(), "streamer")
+                        status["streamer"] = {
+                            "available": streamer is not None,
+                            "capture_thread_alive": bool(getattr(getattr(streamer, "capture_thread", None), "is_alive", lambda: False)()),
+                            "processor_thread_alive": bool(getattr(getattr(streamer, "processor_thread", None), "is_alive", lambda: False)()),
+                            "frame_metrics": streamer.get_frame_metadata(source="processed") if streamer is not None else None,
+                        }
+                    except Exception as exc:
+                        status["streamer"] = {"available": False, "error": str(exc)}
+                    body = json.dumps(status).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
                     self.send_header("Access-Control-Allow-Origin", "*")
                     self.end_headers()
-                    self.wfile.write(json.dumps(runtime.mjpeg_server_status()).encode("utf-8"))
+                    self.wfile.write(body)
+                    return
+                if parsed.path == "/captures/events":
+                    params = urllib.parse.parse_qs(parsed.query)
+                    try:
+                        after = max(0, int((params.get("after") or ["0"])[0]))
+                        timeout = runtime._bounded_float(
+                            (params.get("timeout") or ["0"])[0], 0.0, 20.0, 0.0
+                        )
+                    except (TypeError, ValueError):
+                        self.send_error(400, "Invalid capture event sequence")
+                        return
+                    payload = json.dumps(runtime.capture_events.after(after, timeout)).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(payload)
                     return
                 parts = [part for part in parsed.path.split("/") if part]
                 if len(parts) != 2 or parts[0] != "stream" or not parts[1].endswith(".mjpg"):
@@ -3253,6 +3377,7 @@ class DropLogicMCPRuntime:
 
                 interval = 1.0 / max(1.0, fps)
                 last_sequence = None
+                next_error_log_at = 0.0
                 while True:
                     frame_started = time.perf_counter()
                     try:
@@ -3296,6 +3421,10 @@ class DropLogicMCPRuntime:
                                 )
                             if sequence is not None:
                                 self.wfile.write(f"X-DropLogic-Frame-Sequence: {int(sequence)}\r\n".encode("ascii"))
+                            if metadata.get("frame_id"):
+                                self.wfile.write(
+                                    f"X-DropLogic-Frame-Id: {metadata['frame_id']}\r\n".encode("ascii", "ignore")
+                                )
                             if metadata.get("updated_at") is not None:
                                 try:
                                     updated_at = float(metadata.get("updated_at"))
@@ -3312,9 +3441,24 @@ class DropLogicMCPRuntime:
                             last_sequence = int(sequence)
                     except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, socket.timeout):
                         break
-                    except Exception:
-                        logging.getLogger("droplogic.mcp.mjpeg").exception("MJPEG frame error")
-                        time.sleep(min(0.5, interval))
+                    except DropLogicMCPError:
+                        # No system/visualizer during initialization or a system
+                        # switch is normal. Keep the connection recoverable,
+                        # without blocking MCP requests on a traceback logger.
+                        last_sequence = None
+                        time.sleep(0.5)
+                        continue
+                    except Exception as exc:
+                        # An unavailable camera must not create a traceback
+                        # storm under the shared logging handler lock.
+                        now = time.monotonic()
+                        if now >= next_error_log_at:
+                            next_error_log_at = now + 30.0
+                            logging.getLogger("droplogic.mcp.mjpeg").warning(
+                                "MJPEG frame unavailable (%s): %.240s", type(exc).__name__, str(exc)
+                            )
+                        time.sleep(0.5)
+                        continue
                     elapsed = time.perf_counter() - frame_started
                     if elapsed < interval:
                         time.sleep(interval - elapsed)
@@ -3613,6 +3757,8 @@ class DropLogicMCPRuntime:
             streamer.electrode_overlay = bool(electrode_overlay)
         if coordinates is not None and hasattr(streamer, "coordinates"):
             streamer.coordinates = bool(coordinates)
+        if hasattr(streamer, "refresh_overlay"):
+            streamer.refresh_overlay()
 
         brought_to_front = None
         if bring_to_front:
@@ -3930,6 +4076,7 @@ class DropLogicMCPRuntime:
         image_format: str = "png",
         wait_before_check: float = 0.5,
         wait_after_check: float = 0.5,
+        retry_camera_until_success: bool = False,
     ) -> Dict[str, Any]:
         """Move to droplets and save images; channel strings like FAM resolve current saved imaging presets."""
         system = self.require_system()
@@ -3993,6 +4140,8 @@ class DropLogicMCPRuntime:
         started_at = datetime.now().isoformat()
         try:
             for droplet_id in droplet_ids:
+                if retry_camera_until_success and self._melting_curve_stop_event.is_set():
+                    break
                 droplet_entry = {
                     "droplet_id": droplet_id,
                     "moved": False,
@@ -4022,6 +4171,8 @@ class DropLogicMCPRuntime:
                     continue
 
                 for profile in channel_profiles:
+                    if retry_camera_until_success and self._melting_curve_stop_event.is_set():
+                        break
                     channel_name = profile["channel"]
                     safe_channel = "".join(
                         char if char.isalnum() or char in ("-", "_") else "_"
@@ -4043,30 +4194,63 @@ class DropLogicMCPRuntime:
 
                     try:
                         acquisition = {}
-                        frame = capture_channel_frame(
-                            system,
-                            channel=channel_name,
-                            exposure_time=int(profile["exposure_time"]),
-                            gain=int(profile.get("gain", 12)),
-                            coaxial_intensity=int(profile.get("coaxial_intensity", 0)),
-                            ring_intensity=int(profile.get("ring_intensity", 0)),
-                            frame_wait=float(profile.get("frame_wait", 0.2)),
-                            timeout_per_frame=float(profile.get("timeout_per_frame", 10.0)),
-                            mode=str(profile.get("mode", "brightfield")),
-                            use_streamer=(capture_source == "streamer"),
-                            queue_timeout=float(profile.get("queue_timeout", 10.0)),
-                            capture_metadata=acquisition,
-                        )
-                        if frame is None or getattr(frame, "size", 0) == 0:
-                            raise RuntimeError("capture returned an empty frame")
+                        camera_attempt = 0
+                        while True:
+                            try:
+                                acquisition.clear()
+                                frame = capture_channel_frame(
+                                    system,
+                                    channel=channel_name,
+                                    exposure_time=int(profile["exposure_time"]),
+                                    gain=int(profile.get("gain", 12)),
+                                    coaxial_intensity=int(profile.get("coaxial_intensity", 0)),
+                                    ring_intensity=int(profile.get("ring_intensity", 0)),
+                                    frame_wait=float(profile.get("frame_wait", 0.2)),
+                                    timeout_per_frame=float(profile.get("timeout_per_frame", 10.0)),
+                                    mode=str(profile.get("mode", "brightfield")),
+                                    use_streamer=(capture_source == "streamer"),
+                                    queue_timeout=float(profile.get("queue_timeout", 10.0)),
+                                    capture_metadata=acquisition,
+                                )
+                                if frame is None or getattr(frame, "size", 0) == 0:
+                                    raise RuntimeError("capture returned an empty frame")
+                                break
+                            except Exception as exc:
+                                if not retry_camera_until_success or self._melting_curve_stop_event.is_set():
+                                    raise
+                                camera_attempt += 1
+                                self._update_melting_curve_status(
+                                    str((metadata or {}).get("routine_id") or ""),
+                                    capture_retry={
+                                        "droplet_id": droplet_id,
+                                        "channel": channel_name,
+                                        "attempt": camera_attempt,
+                                        "error": str(exc),
+                                        "at": time.time(),
+                                    },
+                                )
+                                self._write_melting_curve_status_snapshot()
+                                if self._melting_curve_stop_event.wait(min(10.0, 2.0 * camera_attempt)):
+                                    raise InterruptedError("Capture paused or cancelled during camera retry") from exc
+                        if retry_camera_until_success:
+                            self._update_melting_curve_status(
+                                str((metadata or {}).get("routine_id") or ""), capture_retry=None
+                            )
                         settings_snapshot = snapshot_capture_settings(system)
-                        ok = cv2.imwrite(image_path, frame)
-                        if not ok:
-                            raise RuntimeError(f"cv2.imwrite returned false for {image_path}")
+                        saved = save_image_atomic(
+                            image_path,
+                            frame,
+                            self.capture_events,
+                            frame_id=acquisition.get("frame_id"),
+                            metadata={"droplet_id": droplet_id, "channel": channel_name},
+                        )
                         droplet_entry["captures"].append(
                             {
                                 "channel": channel_name,
                                 "path": image_path,
+                                "capture_id": saved["capture_id"],
+                                "capture_sequence": saved["sequence"],
+                                "frame_id": saved["frame_id"],
                                 "shape": list(getattr(frame, "shape", [])),
                                 "profile": self.to_jsonable(profile),
                                 "settings_snapshot": self.to_jsonable(settings_snapshot),
@@ -4148,6 +4332,7 @@ class DropLogicMCPRuntime:
         confidence_threshold: float = 0.5,
         max_detections: int = 20,
         output_dir: Optional[str] = None,
+        verify_voltage: bool = False,
     ) -> Dict[str, Any]:
         """Acquire brightfield and estimate every visible droplet's volume in nL.
 
@@ -4245,15 +4430,35 @@ class DropLogicMCPRuntime:
             streamer = getattr(system, "streamer", None)
             streamer_running = bool(streamer is not None and getattr(streamer, "running", False))
             errors = []
-            evidence = {"profile": profile, "position_context": position_context}
+            evidence = {"profile": profile, "position_context": position_context,
+                        "verify_voltage": bool(verify_voltage)}
+            voltage_guard = None
+            voltage_validator = getattr(advanced, "validator", None)
+            voltage_apply = getattr(voltage_validator, "_apply_matrix_voltage_profile", None)
             summary = {"ok": False, "requested_droplet_id": droplet_id,
                        "droplets": [], "detection_count": 0, "usable_count": 0,
                        "recommended_detection_id": None,
+                       "verify_voltage": bool(verify_voltage),
                        "calibration": {"camera_model": camera_model, "microns_per_pixel": scale,
                                        "gap_height_microns": gap,
                                        "gap_source": gap_source},
                        "metadata_path": manifest_path}
             try:
+                if verify_voltage:
+                    if not callable(voltage_apply):
+                        raise RuntimeError(
+                            "VerifyVoltage volume measurement requires matrix voltage enforcement"
+                        )
+                    verify_values = preset_voltage_values(
+                        getattr(system, "state", {}) or {}, "VerifyVoltage"
+                    )
+                    voltage_apply(list(verify_values), "VerifyVoltage for volume measurement")
+                    voltage_guard = {
+                        "preset": "VerifyVoltage",
+                        "values": list(verify_values),
+                        "action": "applied_before_capture",
+                    }
+                    evidence["voltage_guard"] = voltage_guard
                 if streamer_running:
                     stopped = self.stop_visualizer("streamer")
                     if stopped.get("ok") is False or getattr(streamer, "running", False):
@@ -4302,6 +4507,25 @@ class DropLogicMCPRuntime:
                                 raise RuntimeError(f"Restoration rejected for {path}")
                         except Exception as exc:
                             errors.append({"scope": "restore_settings", "error": str(exc)})
+                if verify_voltage and callable(voltage_apply):
+                    try:
+                        run_values = preset_voltage_values(
+                            getattr(system, "state", {}) or {}, "RunVoltage"
+                        )
+                        voltage_apply(
+                            list(run_values),
+                            "RunVoltage restoration after volume measurement",
+                            tolerance=EXECUTION_VOLTAGE_TOLERANCE,
+                        )
+                        voltage_guard = {
+                            **(voltage_guard or {}),
+                            "restored_preset": "RunVoltage",
+                            "restored_values": list(run_values),
+                            "action": "restored_run_voltage",
+                        }
+                        evidence["voltage_guard"] = voltage_guard
+                    except Exception as exc:
+                        errors.append({"scope": "restore_voltage", "error": str(exc)})
                 try:
                     if not self._wait_for_hardware_queue_empty(timeout_seconds=10, poll_interval=0.05).get("ok"):
                         raise RuntimeError("Restoration hardware queue failed or timed out")
@@ -4313,6 +4537,7 @@ class DropLogicMCPRuntime:
                             raise RuntimeError("Could not restart previous streamer")
                     except Exception as exc:
                         errors.append({"scope": "restore_streamer", "error": str(exc)})
+            summary["voltage_guard"] = self.to_jsonable(voltage_guard)
             summary["errors"] = errors
             summary["ok"] = summary["ok"] and not errors
             with open(manifest_path, "w", encoding="utf-8") as handle:
@@ -4663,14 +4888,26 @@ class DropLogicMCPRuntime:
                 "ok": None,
                 "started_at": time.time(),
                 "finished_at": None,
-                "requested_steps": len(steps),
-                "expected_capture_count": len(steps),
+                "requested_steps": None if _protocol == "time_series_capture" else len(steps),
+                "expected_capture_count": (
+                    None if _protocol == "time_series_capture" else len(steps)
+                ),
                 "current_step_index": 0,
                 "completed_steps": 0,
                 "completed_capture_count": 0,
                 "capture_mode": capture_mode,
                 "output_dir": output_dir,
                 "metadata_path": os.path.join(output_dir, "melting_curve_capture_status.json"),
+                "schedule_duration_seconds": (
+                    float(metadata.get("duration_seconds"))
+                    if _protocol == "time_series_capture" and metadata.get("duration_seconds") is not None
+                    else None
+                ),
+                "schedule_interval_seconds": (
+                    float(metadata.get("interval_seconds"))
+                    if _protocol == "time_series_capture" and metadata.get("interval_seconds") is not None
+                    else None
+                ),
                 "droplet_ids": self.to_jsonable(droplet_ids),
                 "channels": self.to_jsonable(channels),
                 "visualizer": visualizer,
@@ -4812,7 +5049,7 @@ class DropLogicMCPRuntime:
         temperature_sample_interval_seconds: float = 5.0,
         max_temperature_samples: int = 20,
         require_settle: bool = True,
-        initial_capture: bool = True,
+        initial_capture: bool = False,
         final_capture: bool = True,
         metadata: Optional[Dict[str, Any]] = None,
         capture_source: str = "pause_streamer",
@@ -4824,31 +5061,59 @@ class DropLogicMCPRuntime:
     ) -> Dict[str, Any]:
         """Start periodic incubation images at one temperature setpoint.
 
-        ``interval_seconds`` schedules photos.  Temperature telemetry is
-        independently controlled by ``temperature_sample_interval_seconds``.
-        The returned status reports expected and completed capture counts.
+        ``duration_seconds`` includes waiting and complete photo rounds, after
+        the initial temperature settle. ``interval_seconds`` is the wait after
+        each round, capped at the remaining duration. No cycle count is needed.
+        By default, wait first and take a final round at the deadline. A round
+        already in progress can finish after the deadline; no other round starts.
+        ``temperature_sample_interval_seconds`` controls telemetry only.
         """
         self.require_system()
-        if float(duration_seconds) < 0:
-            raise DropLogicMCPError("duration_seconds must be zero or greater.")
+        if not math.isfinite(float(duration_seconds)) or float(duration_seconds) < 0:
+            raise DropLogicMCPError("duration_seconds must be finite and zero or greater.")
         if metadata is not None and not isinstance(metadata, dict):
             raise DropLogicMCPError("metadata must be an object when provided.")
-        steps = self._build_time_series_steps(
-            target_c=target_c,
-            duration_seconds=duration_seconds,
-            interval_seconds=interval_seconds,
-            initial_capture=bool(initial_capture),
-            final_capture=bool(final_capture),
-            temperature_sample_interval_seconds=temperature_sample_interval_seconds,
-            max_temperature_samples=max_temperature_samples,
+        duration = max(0.0, float(duration_seconds))
+        interval = float(interval_seconds)
+        if not math.isfinite(interval) or interval <= 0:
+            raise DropLogicMCPError("interval_seconds must be finite and greater than zero.")
+        if not bool(initial_capture) and not bool(final_capture) and duration <= 0:
+            raise DropLogicMCPError(
+                "A zero-duration time series needs initial_capture or final_capture enabled."
+            )
+
+        # The time-series runner is deliberately given one temperature step.
+        # It creates capture cycles at runtime, because a photo round can take
+        # longer than the requested interval.  A precomputed step list would
+        # add that photo time to every later interval and would make the final
+        # capture count incorrect.
+        steps = self._normalize_temperature_steps(
+            steps=[
+                {
+                    "target_c": target_c,
+                    "hold_seconds": 0.0,
+                    "sample_interval_seconds": temperature_sample_interval_seconds,
+                    "max_samples": max_temperature_samples,
+                    "hold_policy": "timed_capture",
+                }
+            ],
+            tolerance_c=tolerance_c,
+            settle_timeout_seconds=settle_timeout_seconds,
+            sample_interval_seconds=temperature_sample_interval_seconds,
+            require_settle=require_settle,
+            max_samples_per_step=max_temperature_samples,
+            hold_policy="timed_capture",
         )
         user_metadata = dict(metadata or {})
         user_metadata.update(
             {
                 "protocol": "time_series_capture",
-                "duration_seconds": float(duration_seconds),
-                "interval_seconds": float(interval_seconds),
-                "expected_capture_count": len(steps),
+                "duration_seconds": duration,
+                "interval_seconds": interval,
+                "initial_capture": bool(initial_capture),
+                "final_capture": bool(final_capture),
+                "capture_schedule": "rolling_interval_until_deadline",
+                "expected_capture_count": None,
             }
         )
         return self.start_melting_curve_capture(
@@ -4953,8 +5218,13 @@ class DropLogicMCPRuntime:
                 return {"ok": False, "paused": True, "reason": "capture_running"}
             results = list(status.get("results") or [])
             completed = {int(item.get("index")) for item in results if isinstance(item, dict) and item.get("ok")}
-            steps = [step for step in spec.get("steps") or [] if int(step.get("index", 0)) not in completed]
-            if not steps:
+            time_series = (spec.get("options") or {}).get("protocol") == "time_series_capture"
+            progress = (spec.get("options") or {}).get("time_series_progress") or {}
+            steps = list(spec.get("steps") or []) if time_series else [
+                step for step in spec.get("steps") or []
+                if int(step.get("index", 0)) not in completed
+            ]
+            if not steps or (time_series and progress.get("finished")):
                 status["paused"] = False
                 status["running"] = False
                 status["completed"] = True
@@ -5117,6 +5387,140 @@ class DropLogicMCPRuntime:
                 )
         return name, description
 
+    def _validate_new_droplet_footprint(
+        self, advanced_drop: Any, droplet_id: int, origin: tuple, target: tuple,
+        width: Optional[int], height: Optional[int], shape: Optional[set],
+    ) -> None:
+        """Reject invalid registration geometry before the registry or plan changes."""
+        matrix_shape = self._target_validation_matrix_shape(advanced_drop)
+        if matrix_shape is None or min(matrix_shape) < 1:
+            raise DropLogicMCPError("Cannot validate droplet bounds: matrix dimensions unavailable. No droplets were created.")
+        rows, columns = matrix_shape
+        if shape is not None:
+            if not shape:
+                raise DropLogicMCPError("Droplet shape must not be empty. No droplets were created.")
+            offsets = list(shape)
+            min_row, max_row = min(r for r, c in offsets), max(r for r, c in offsets)
+            min_col, max_col = min(c for r, c in offsets), max(c for r, c in offsets)
+        else:
+            if width is None and height is None:
+                width, height = 1, 1
+            if (isinstance(width, bool) or isinstance(height, bool)
+                    or not isinstance(width, (int, np.integer))
+                    or not isinstance(height, (int, np.integer)) or min(width, height) < 1):
+                raise DropLogicMCPError("Provide both positive integer width and height, or a nonempty shape. No droplets were created.")
+            min_row, max_row, min_col, max_col = 0, int(height) - 1, 0, int(width) - 1
+        for label, (row, col) in (("origin", origin), ("target", target)):
+            bottom, right = row + max_row, col + max_col
+            top, left = row + min_row, col + min_col
+            if top >= 0 and left >= 0 and bottom < rows and right < columns:
+                continue
+            if shape is not None:
+                outside = sum(not (0 <= row + r < rows and 0 <= col + c < columns) for r, c in offsets)
+            else:
+                inside = max(0, min(rows, bottom + 1) - max(0, top)) * max(0, min(columns, right + 1) - max(0, left))
+                outside = int(width) * int(height) - inside
+            raise DropLogicMCPError(
+                f"Droplet {droplet_id} {label}={list((row, col))}: {outside} electrodes outside "
+                f"the {rows}x{columns} matrix. Footprint rows {top}..{bottom}, columns {left}..{right}; "
+                f"valid rows 0..{rows - 1}, columns 0..{columns - 1}. "
+                "origin/target are footprint anchors in [row,column]; height extends down and width right. "
+                "No droplets were created; the existing registry and plan are unchanged."
+            )
+
+
+    def _validate_new_droplet_conflicts(
+        self,
+        advanced_drop: Any,
+        droplet_id: int,
+        origin: tuple,
+        target: tuple,
+        width: Optional[int],
+        height: Optional[int],
+        shape: Optional[set],
+        vital_space: int,
+        pending: Optional[List[Any]] = None,
+    ) -> Any:
+        """Reject a new logical droplet inside an existing footprint or halo.
+
+        Reservoirs are registered droplets too. A caller that wants a product
+        from a reservoir must use the extraction planner, which preserves the
+        reservoir/product lineage and updates the plan atomically. Silently
+        registering a second droplet on top of a reservoir makes the model's
+        later plan look valid while the physical state is impossible.
+        """
+        if shape is None:
+            if width is None and height is None:
+                width, height = 1, 1
+            candidate_shape = {
+                (row, col)
+                for row in range(int(height))
+                for col in range(int(width))
+            }
+        else:
+            candidate_shape = set(shape)
+        if (isinstance(vital_space, bool)
+                or not isinstance(vital_space, (int, np.integer)) or vital_space < 0):
+            raise DropLogicMCPError(
+                "vital_space must be a nonnegative integer. No droplets were created."
+            )
+        candidate = make_advanced_droplet(
+            droplet_id=int(droplet_id),
+            origin=tuple(origin),
+            target=tuple(target),
+            shape=candidate_shape,
+            vital_space=int(vital_space),
+        )
+        plan = getattr(advanced_drop, "plan", None)
+        active_by_frame = getattr(plan, "active_droplets_per_frame", None)
+        # An explicitly empty final active set must not revive historical IDs.
+        active_ids = set(active_by_frame[-1] or []) if active_by_frame else None
+        existing = []
+        plan_shapes = getattr(plan, "droplet_shapes", {}) or {}
+        for droplet in advanced_drop.droplets:
+            if (droplet.id not in active_ids if active_ids is not None
+                    else not getattr(droplet, "active", True)):
+                continue
+            obstacle = copy.copy(droplet)
+            trajectories = getattr(plan, "droplet_trajectories", {}) or {}
+            trajectory = trajectories.get(droplet.id, trajectories.get(str(droplet.id)))
+            if trajectory and trajectory[-1] is not None:
+                # This is a detached validation copy, not a registry correction.
+                object.__setattr__(obstacle, "origin_corner", tuple(trajectory[-1]))
+            final_shape = plan_shapes.get(droplet.id, plan_shapes.get(str(droplet.id)))
+            if final_shape is not None:
+                object.__setattr__(obstacle, "shape", {tuple(cell) for cell in final_shape})
+            existing.append(obstacle)
+        existing.extend(pending or [])
+        conflicts = []
+        for other in existing:
+            for label, corner in (("origin", tuple(origin)), ("target", tuple(target))):
+                candidate_positions = get_droplet_positions(candidate, corner)
+                other_positions = get_droplet_positions(other, tuple(other.origin_corner))
+                overlap = candidate_positions & other_positions
+                vital_conflict = check_vital_space_conflict(
+                    candidate, corner, other, tuple(other.origin_corner)
+                )
+                if overlap or vital_conflict:
+                    conflicts.append({
+                        "other_droplet_id": int(other.id),
+                        "position": label,
+                        "overlap_cells": [list(cell) for cell in sorted(overlap)[:8]],
+                        "vital_space_conflict": bool(vital_conflict),
+                    })
+                if tuple(origin) == tuple(target):
+                    break
+        if conflicts:
+            raise DropLogicMCPError(
+                f"Droplet {droplet_id} has an invalid {conflicts[0]['position']} position: "
+                "its footprint overlaps an existing droplet or its vital space. "
+                + json.dumps({"conflicts": conflicts}, ensure_ascii=False)
+                + " Use plan_reservoir_extraction for a droplet taken from a reservoir; "
+                "do not use create_droplet to place a product inside a reservoir. "
+                "No droplets were created; the existing registry and plan are unchanged."
+            )
+        return candidate
+
     def create_droplet(
         self,
         droplet_id: int,
@@ -5139,6 +5543,13 @@ class DropLogicMCPRuntime:
         shape_value = self._shape(shape) if shape is not None else None
 
         with self._lock:
+            self._validate_new_droplet_footprint(
+                advanced_drop, droplet_id, origin_tuple, target_tuple, width, height, shape_value,
+            )
+            self._validate_new_droplet_conflicts(
+                advanced_drop, droplet_id, origin_tuple, target_tuple,
+                width, height, shape_value, vital_space,
+            )
             metadata = {}
             if name is not None:
                 metadata["name"] = name
@@ -5349,6 +5760,18 @@ class DropLogicMCPRuntime:
             )
 
         with self._lock:
+            # Validate the entire batch before appending any creation frames.
+            pending = []
+            for payload in normalized:
+                self._validate_new_droplet_footprint(
+                    advanced_drop, payload["id"], payload["origin"], payload["target"],
+                    payload.get("width"), payload.get("height"), payload.get("shape"),
+                )
+                pending.append(self._validate_new_droplet_conflicts(
+                    advanced_drop, payload["id"], payload["origin"], payload["target"],
+                    payload.get("width"), payload.get("height"), payload.get("shape"),
+                    payload.get("vital_space", 1), pending,
+                ))
             created = advanced_drop.droplets.add_droplets(normalized)
             if len(created) != len(normalized):
                 created_ids = {
@@ -6920,6 +7343,18 @@ class DropLogicMCPRuntime:
                     "retry plan_isometric_split. The failed call did not change "
                     "droplet or plan state."
                 )
+            elif diagnostic_reason in {
+                "isometric_split_children_overlap",
+                "isometric_split_children_not_separated",
+            }:
+                retry_allowed = True
+                retry_instruction = (
+                    "Choose split displacements that separate all children without "
+                    "crossing another branch; reduce displacement, change the split "
+                    "axes/order, or reposition the source, then retry "
+                    "plan_isometric_split. The failed call did not change droplet "
+                    "or plan state. Do not execute a failed plan."
+                )
             elif compatible:
                 retry_allowed = True
                 retry_arguments["force_isometric_shape"] = True
@@ -7185,6 +7620,18 @@ class DropLogicMCPRuntime:
                 if planning_success is False
                 else "droplets_still_not_at_target"
             )
+            if planning_success is False and targets_reached:
+                # The registry still has pending targets after rollback; use the
+                # failed candidate's target results to describe that candidate.
+                unreached_ids = []
+                for key in failed_targets:
+                    try:
+                        unreached_ids.append(int(key))
+                    except (TypeError, ValueError):
+                        unreached_ids.append(key)
+            else:
+                unreached_ids = moving_ids
+            unreached_keys = {str(droplet_id) for droplet_id in unreached_ids}
             message = (
                 "AdvancedDrop move did not reach all active droplet targets; treat "
                 "this planned move as failed and do not execute it as a successful segment."
@@ -7193,9 +7640,12 @@ class DropLogicMCPRuntime:
                 "ok": False,
                 "reason": reason,
                 "message": message,
-                "unreached_droplet_ids": moving_ids,
+                "unreached_droplet_ids": unreached_ids,
                 "failed_target_ids": failed_targets,
-                "stationary_unreached_droplet_ids": stationary_unreached,
+                "stationary_unreached_droplet_ids": [
+                    droplet_id for droplet_id in stationary_unreached
+                    if str(droplet_id) in unreached_keys
+                ],
                 "reached_target_ids": reached_targets,
                 "planning_success": planning_success,
             }
@@ -8640,7 +9090,13 @@ class DropLogicMCPRuntime:
         executor.resume()
         return self._compact_executor_status(self.to_jsonable(executor.status()))
 
-    def stop_plan(self) -> Dict[str, Any]:
+    def stop_plan(self, force_stop: bool = False) -> Dict[str, Any]:
+        if force_stop is not True:
+            raise DropLogicMCPError(
+                "stop_plan is only for intentionally aborting execution. "
+                "The executor stops automatically at the end of the plan; "
+                "set force_stop=true explicitly to abort it."
+            )
         executor = self.require_executor()
         before = self.to_jsonable(executor.status())
         executor.stop()
@@ -8796,6 +9252,103 @@ class DropLogicMCPRuntime:
             "mean": round(sum(clean) / len(clean), 6),
         }
 
+    def _ensure_run_voltage_before_execution(self) -> Dict[str, Any]:
+        """Confirm the RunVoltage preset before sending any movement frame.
+
+        Verification may leave small, normal per-channel readback differences
+        (for example 60/56 V after a VerifyVoltage capture). The agent should
+        not poll those values itself. This guard compares the fresh readback
+        with the configured RunVoltage preset using the hardware tolerance and
+        restores the preset only when the readback is outside that tolerance.
+        """
+        system = self.require_system()
+        state = getattr(system, "state", {}) or {}
+        expected = preset_voltage_values(state, "RunVoltage")
+        status = self.matrix_voltage_status()
+        observed_before = status.get("values") if isinstance(status, dict) else None
+
+        def matches(values: Any) -> bool:
+            return (
+                isinstance(values, (list, tuple))
+                and len(values) == len(expected)
+                and all(
+                    isinstance(actual, (int, float))
+                    and abs(float(actual) - float(target)) <= EXECUTION_VOLTAGE_TOLERANCE
+                    for actual, target in zip(values, expected)
+                )
+            )
+
+        if isinstance(status, dict) and status.get("ok") is True and matches(observed_before):
+            return {
+                "ok": True,
+                "preset": "RunVoltage",
+                "expected": list(expected),
+                "observed_before": list(observed_before),
+                "observed_after": list(observed_before),
+                "tolerance_volts": EXECUTION_VOLTAGE_TOLERANCE,
+                "action": "already_in_range",
+                "message": (
+                    "RunVoltage is ready; small per-channel readback differences "
+                    "within tolerance are normal after verification."
+                ),
+            }
+
+        advanced_drop = getattr(system, "advanced_drop", None)
+        validator = getattr(advanced_drop, "validator", None)
+        apply_profile = getattr(validator, "_apply_matrix_voltage_profile", None)
+        try:
+            if callable(apply_profile):
+                observed_after = apply_profile(
+                    list(expected), "RunVoltage before execution", tolerance=EXECUTION_VOLTAGE_TOLERANCE
+                )
+            else:
+                module = getattr(system, "electrode_matrix", None)
+                setter = getattr(module, "set_voltage", None)
+                readback = getattr(module, "_query_voltage_once", None)
+                if not callable(setter) or not callable(readback):
+                    raise RuntimeError(
+                        "RunVoltage cannot be enforced: matrix setter/readback is unavailable"
+                    )
+                observed_after = enforce_voltage_profile(
+                    setter,
+                    readback,
+                    list(expected),
+                    name="RunVoltage before execution",
+                    tolerance=EXECUTION_VOLTAGE_TOLERANCE,
+                )
+                update_state = getattr(system, "update_state", None)
+                if callable(update_state):
+                    update_state("electrode_matrix.voltage", list(expected))
+                set_cached_state = getattr(system, "set_cached_state", None)
+                if callable(set_cached_state):
+                    set_cached_state(
+                        "electrode_matrix.initial_voltages", list(expected)
+                    )
+        except Exception as exc:
+            raise DropLogicMCPError(
+                "RunVoltage guard failed; movement was not started.",
+                payload={
+                    "preset": "RunVoltage",
+                    "expected": list(expected),
+                    "observed_before": self.to_jsonable(observed_before),
+                    "error": str(exc),
+                },
+            ) from exc
+
+        return {
+            "ok": True,
+            "preset": "RunVoltage",
+            "expected": list(expected),
+            "observed_before": self.to_jsonable(observed_before),
+            "observed_after": self.to_jsonable(observed_after),
+            "tolerance_volts": EXECUTION_VOLTAGE_TOLERANCE,
+            "action": "restored_run_voltage",
+            "message": (
+                "The configured RunVoltage preset was restored before movement "
+                "because the pre-movement readback was outside tolerance."
+            ),
+        }
+
     def execute_segment_to_breakpoint(
         self,
         frame_number: Optional[int] = None,
@@ -8815,7 +9368,12 @@ class DropLogicMCPRuntime:
         inline_wait_max_seconds: Optional[float] = None,
         inline_wait_margin_seconds: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Arm a breakpoint, execute, and wait inline for short segments."""
+        """Arm a breakpoint, enforce RunVoltage, and execute a bounded segment.
+
+        The tool performs one internal voltage guard before movement. It accepts
+        normal per-channel readback drift within the configured tolerance and
+        restores the RunVoltage preset only when needed.
+        """
         wait_mode = self._normalize_execute_segment_wait_mode(wait_mode)
         executor = self.require_executor()
         with self._execution_wait_lock:
@@ -8875,6 +9433,8 @@ class DropLogicMCPRuntime:
                 "choosing another breakpoint."
             )
 
+        voltage_guard = self._ensure_run_voltage_before_execution()
+
         view_mode, effective_fixed_stage_position = self._resolve_execution_view_mode(
             execution_view_mode,
             fixed_stage_position=fixed_stage_position,
@@ -8909,6 +9469,7 @@ class DropLogicMCPRuntime:
                     "plan": self._compact_plan_status(plan_summary),
                     "initial_executor_status": self._compact_executor_status(initial_status),
                     "breakpoint_status": self._compact_executor_status(breakpoint_status),
+                    "voltage_guard": voltage_guard,
                     "execution_status": self._compact_executor_status(
                         self.to_jsonable(execution_result)
                     ),
@@ -8940,6 +9501,7 @@ class DropLogicMCPRuntime:
                         "plan": self._compact_plan_status(plan_summary),
                         "initial_executor_status": self._compact_executor_status(initial_status),
                         "breakpoint_status": self._compact_executor_status(breakpoint_status),
+                        "voltage_guard": voltage_guard,
                         "execution_view_ready": self.to_jsonable(resume_view_ready),
                         "execution_view": self.to_jsonable(resume_view_result),
                         "executor_status": self._compact_executor_status(
@@ -8987,6 +9549,7 @@ class DropLogicMCPRuntime:
                 "plan": self._compact_plan_status(plan_summary),
                 "initial_executor_status": self._compact_executor_status(initial_status),
                 "breakpoint_status": self._compact_executor_status(breakpoint_status),
+                "voltage_guard": voltage_guard,
                 "execution_status": self._compact_executor_status(
                     self.to_jsonable(execution_result)
                 ),
@@ -9025,6 +9588,7 @@ class DropLogicMCPRuntime:
             "plan": self._compact_plan_status(plan_summary),
             "initial_executor_status": self._compact_executor_status(initial_status),
             "breakpoint_status": self._compact_executor_status(breakpoint_status),
+            "voltage_guard": voltage_guard,
             "execution_status": self._compact_executor_status(
                 self.to_jsonable(execution_result)
             ),
@@ -9418,8 +9982,8 @@ class DropLogicMCPRuntime:
             self._execution_wait_cancel_event.set()
             self._execution_wait_status["cancel_requested"] = True
             self._execution_wait_status["notes"] = (
-                "This cancels only the MCP wait job. Use pause_plan() or "
-                "stop_plan() to affect physical execution."
+                "This cancels only the MCP wait job. Use pause_plan() to pause "
+                "physical execution or stop_plan(force_stop=true) to abort it."
             )
             return self.execution_wait_status()
 
@@ -9658,10 +10222,19 @@ class DropLogicMCPRuntime:
             }
 
         executor = getattr(advanced_drop, "executor", None)
-        executor_status = (
-            self._compact_executor_status(self.to_jsonable(executor.status()))
-            if executor is not None else None
-        )
+        # The executor replaces these fields on each applied frame. Capture
+        # them together so an intervening frame cannot combine an old index
+        # with a new matrix or droplet snapshot. Rendering happens unlocked.
+        with getattr(executor, "execution_lock", None) or nullcontext():
+            executor_status = (
+                self._compact_executor_status(self.to_jsonable(executor.status()))
+                if executor is not None else None
+            )
+            executor = SimpleNamespace(**{
+                key: getattr(executor, key, None)
+                for key in ("current_plan", "last_applied_frame_plan",
+                            "last_applied_frame_matrix", "last_applied_frame_droplets")
+            }) if executor is not None else None
         executor_plan = getattr(executor, "current_plan", None) if executor is not None else None
         plan = getattr(advanced_drop, "plan", None)
         if plan is None:
@@ -9983,7 +10556,7 @@ class DropLogicMCPRuntime:
             try:
                 state = self.state_summary()
                 try:
-                    voltage_status = self.matrix_voltage_status()
+                    voltage_status = self.matrix_voltage_status(fresh=False)
                 except Exception as exc:
                     voltage_status = {"ok": False, "error": str(exc), "source": "dashboard_live_snapshot"}
                 state = self._attach_voltage_status_to_state(state, voltage_status)
@@ -12183,6 +12756,7 @@ class DropLogicMCPRuntime:
         metadata.update(
             {
                 "protocol": str(options.get("protocol") or "melting_curve_capture"),
+                "routine_id": str((self._melting_curve_status or {}).get("routine_id") or ""),
                 "step_index": int(step["index"]),
                 "target_c": target,
                 "temperature_label": label,
@@ -12190,8 +12764,9 @@ class DropLogicMCPRuntime:
                 "settled": hold_result.get("settled"),
             }
         )
-        if "scheduled_elapsed_seconds" in step:
-            metadata["scheduled_elapsed_seconds"] = step["scheduled_elapsed_seconds"]
+        for key in ("scheduled_elapsed_seconds", "capture_started_elapsed_seconds", "final_cycle"):
+            if key in step:
+                metadata[key] = step[key]
 
         capture_mode = options["capture_mode"]
         if capture_mode == "droplets":
@@ -12207,6 +12782,7 @@ class DropLogicMCPRuntime:
                 image_format=options["image_format"],
                 wait_before_check=float(options["wait_before_check"]),
                 wait_after_check=float(options["wait_after_check"]),
+                retry_camera_until_success=True,
             )
 
         ext = str(options["image_format"] or "png").lstrip(".").lower()
@@ -12321,6 +12897,171 @@ class DropLogicMCPRuntime:
                 error=error,
             )
 
+    def _run_time_series_capture_loop(
+        self,
+        routine_id: str,
+        step: Dict[str, Any],
+        options: Dict[str, Any],
+        view_setup: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Wait min(interval, remaining), capture, and recalculate remaining.
+
+        Photo time counts toward total incubation. Do not precompute a cycle
+        count or try to catch up with missed photos. Settle the target once
+        before starting the incubation clock; later PID excursions are reported
+        without restarting that clock. Pausing freezes the remaining duration.
+        """
+        metadata = dict(options.get("metadata") or {})
+        duration = float(metadata["duration_seconds"])
+        interval = float(metadata["interval_seconds"])
+        progress = dict(options.get("time_series_progress") or {})
+        remaining_duration = max(0.0, float(progress.get("remaining_seconds", duration)))
+        elapsed_before = max(0.0, duration - remaining_duration)
+        index = int(progress.get("next_index", 0))
+        initial_pending = bool(progress.get("initial_pending", metadata.get("initial_capture", False)))
+        final_capture = bool(metadata.get("final_capture", True))
+        next_target_elapsed = float(
+            progress.get(
+                "next_target_elapsed_seconds",
+                elapsed_before + (0.0 if initial_pending else interval),
+            )
+        )
+
+        def hold(seconds: float, deadline: Optional[float] = None) -> Dict[str, Any]:
+            return self._temperature_hold_impl(
+                target_c=step["target_c"],
+                hold_seconds=seconds,
+                tolerance_c=step["tolerance_c"],
+                settle_timeout_seconds=step["settle_timeout_seconds"] if deadline is None else 0.0,
+                sample_interval_seconds=step["sample_interval_seconds"],
+                require_settle=step["require_settle"] if deadline is None else False,
+                max_samples=int(step.get("max_samples", 20)),
+                hold_policy="timed_capture",
+                stop_event=self._melting_curve_stop_event,
+                status_callback=lambda sample: self._update_melting_curve_status(
+                    routine_id, last_sample=sample,
+                ),
+                _hold_deadline_monotonic=deadline,
+            )
+
+        # All capture modes share this preparation. Do not start counting a
+        # five-minute incubation while the hardware is still heating up.
+        self._update_melting_curve_status(routine_id, phase="settling", active_step=step)
+        prepared = hold(0.0)
+        if self._melting_curve_stop_event.is_set():
+            raise DropLogicMCPError("cancelled")
+        if not prepared.get("ok"):
+            raise DropLogicMCPError(prepared.get("error") or "temperature preparation failed")
+
+        started = time.monotonic()
+        deadline = started + remaining_duration
+        scheduled_at = started
+        cycle_pending = False
+        finished = False
+        self._update_melting_curve_status(routine_id, phase="incubating")
+        try:
+            while True:
+                if self._melting_curve_stop_event.is_set():
+                    raise DropLogicMCPError("cancelled")
+                now = time.monotonic()
+                remaining = max(0.0, deadline - now)
+                if not initial_pending and remaining <= 0 and index > 0:
+                    finished = True
+                    break
+                # A zero-duration request with final_capture still has one
+                # final round. The optional initial photo also counts as that
+                # final round, so it is never duplicated.
+                if initial_pending:
+                    scheduled_at = now
+                else:
+                    target_offset = max(0.0, next_target_elapsed - elapsed_before)
+                    scheduled_at = min(deadline, started + target_offset)
+                final_cycle = scheduled_at >= deadline - 1e-9
+                wait_seconds = max(0.0, scheduled_at - now)
+                take_photo = initial_pending or not final_cycle or final_capture
+                cycle_pending = True
+                cycle_started = now
+                cycle_step = dict(step, index=index, hold_seconds=wait_seconds)
+                cycle_step["scheduled_elapsed_seconds"] = round(
+                    elapsed_before + scheduled_at - started, 6,
+                )
+                self._update_melting_curve_status(
+                    routine_id, current_step_index=index, active_step=cycle_step,
+                    last_sample=None, phase="waiting",
+                )
+                hold_result = hold(wait_seconds, scheduled_at)
+                result = {
+                    "index": index,
+                    "target_c": step["target_c"],
+                    "hold_seconds": wait_seconds,
+                    "samples": hold_result.get("samples", []),
+                    "hold": self._compact_temperature_hold_result(hold_result),
+                    "scheduled_elapsed_seconds": cycle_step["scheduled_elapsed_seconds"],
+                    "final_cycle": final_cycle,
+                }
+                if self._melting_curve_stop_event.is_set():
+                    raise DropLogicMCPError("cancelled")
+                if not hold_result.get("ok"):
+                    result.update(ok=False, error=hold_result.get("error") or "temperature hold failed")
+                    self._append_melting_curve_result(routine_id, result)
+                    raise DropLogicMCPError(result["error"])
+
+                if take_photo:
+                    self._update_melting_curve_status(routine_id, phase="capturing")
+                    capture_started = time.monotonic()
+                    cycle_step["capture_started_elapsed_seconds"] = round(
+                        elapsed_before + capture_started - started, 6,
+                    )
+                    cycle_step["final_cycle"] = final_cycle
+                    capture = self._capture_melting_curve_step(
+                        cycle_step, options, hold_result, view_setup=view_setup,
+                    )
+                    result["capture"] = self._compact_capture_result(
+                        capture, str(options.get("capture_mode") or ""),
+                    )
+                    result["capture_started_elapsed_seconds"] = cycle_step["capture_started_elapsed_seconds"]
+                    result["actual_elapsed_seconds"] = round(
+                        elapsed_before + time.monotonic() - started, 6,
+                    )
+                    result["cycle_elapsed_seconds"] = round(time.monotonic() - cycle_started, 6)
+                    result["ok"] = bool(result["capture"].get("ok"))
+                    if not result["ok"]:
+                        result["error"] = result["capture"].get("error") or "capture step failed"
+                    self._append_melting_curve_result(routine_id, result)
+                    if not result["ok"]:
+                        raise DropLogicMCPError(result["error"])
+                    index += 1
+                initial_pending = False
+                cycle_pending = False
+                if not final_cycle:
+                    actual_elapsed = elapsed_before + max(0.0, time.monotonic() - started)
+                    next_target_elapsed = max(
+                        next_target_elapsed + interval,
+                        actual_elapsed + interval,
+                    )
+                if final_cycle or time.monotonic() >= deadline:
+                    finished = True
+                    break
+        finally:
+            # Store time remaining, not an absolute monotonic timestamp: the
+            # checkpoint can be restored in another process or after reboot.
+            resume_progress = {
+                "remaining_seconds": 0.0 if finished else max(0.0, deadline - time.monotonic()),
+                "next_index": index,
+                "initial_pending": initial_pending,
+                "next_target_elapsed_seconds": next_target_elapsed,
+                "finished": finished,
+            }
+            with self._melting_curve_lock:
+                spec = self._melting_curve_resume_spec
+                if isinstance(spec, dict):
+                    spec.setdefault("options", {})["time_series_progress"] = resume_progress
+            self._update_melting_curve_status(
+                routine_id,
+                elapsed_incubation_seconds=round(elapsed_before + time.monotonic() - started, 6),
+                remaining_incubation_seconds=resume_progress["remaining_seconds"],
+            )
+
     def _run_melting_curve_capture(
         self,
         routine_id: str,
@@ -12347,6 +13088,15 @@ class DropLogicMCPRuntime:
                     raise DropLogicMCPError(
                         "Could not prepare whole_chip_camera view for melting-curve capture."
                     )
+
+            if str(options.get("protocol") or "") == "time_series_capture":
+                self._run_time_series_capture_loop(
+                    routine_id,
+                    steps[0],
+                    options,
+                    view_setup=view_setup,
+                )
+                return
 
             for step in steps:
                 if self._melting_curve_stop_event.is_set():
@@ -12428,15 +13178,21 @@ class DropLogicMCPRuntime:
             error = str(exc)
             self._record_error("melting_curve_capture", exc)
         finally:
-            self._update_melting_curve_status(
-                routine_id,
-                running=False,
-                completed=not self._melting_curve_stop_event.is_set() and error is None,
-                ok=ok,
-                finished_at=time.time(),
-                active_step=None,
-                error=error,
-            )
+            completed_ok = not self._melting_curve_stop_event.is_set() and error is None
+            final_updates = {
+                "running": False,
+                "completed": completed_ok,
+                "ok": ok,
+                "finished_at": time.time(),
+                "active_step": None,
+                "error": error,
+            }
+            if completed_ok and str(options.get("protocol") or "") == "time_series_capture":
+                with self._melting_curve_lock:
+                    final_updates["expected_capture_count"] = (
+                        self._melting_curve_status or {}
+                    ).get("completed_capture_count", 0)
+            self._update_melting_curve_status(routine_id, **final_updates)
             self._write_melting_curve_status_snapshot()
 
     def _temperature_hold_impl(
@@ -12451,6 +13207,7 @@ class DropLogicMCPRuntime:
         hold_policy: str = "timed_capture",
         stop_event: Optional[threading.Event] = None,
         status_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        _hold_deadline_monotonic: Optional[float] = None,
     ) -> Dict[str, Any]:
         system = self.require_system()
         target = float(target_c)
@@ -12566,6 +13323,10 @@ class DropLogicMCPRuntime:
 
         hold_started = time.time()
         hold_deadline = hold_started + hold_seconds
+        if _hold_deadline_monotonic is not None:
+            hold_deadline = hold_started + max(
+                0.0, float(_hold_deadline_monotonic) - time.monotonic(),
+            )
         stable_started = hold_started if settled else None
         in_tolerance_seconds = 0.0
         excursion_count = 0
@@ -12575,7 +13336,10 @@ class DropLogicMCPRuntime:
         while True:
             now = time.time()
             if hold_policy == "timed_capture":
-                if now >= hold_deadline:
+                if _hold_deadline_monotonic is not None:
+                    if time.monotonic() >= _hold_deadline_monotonic:
+                        break
+                elif now >= hold_deadline:
                     break
             elif settle_timeout > 0 and now >= hold_started + settle_timeout:
                 return {
@@ -12655,7 +13419,9 @@ class DropLogicMCPRuntime:
                         time.sleep(sample_interval)
                     continue
                 continue
-            sleep_time = min(sample_interval, remaining)
+            if hold_policy == "timed_capture" and _hold_deadline_monotonic is not None:
+                remaining = _hold_deadline_monotonic - time.monotonic()
+            sleep_time = min(sample_interval, max(0.0, remaining))
             if stop_event is not None:
                 if stop_event.wait(sleep_time):
                     return {
@@ -13079,6 +13845,9 @@ class DropLogicMCPRuntime:
             raise DropLogicMCPError(f"Visualizer '{visualizer}' is not available.")
 
         source = (frame_source or "snapshot").lower()
+        snapshot_getter = getattr(instance, "get_frame_snapshot", None)
+        if callable(snapshot_getter) and source in {"raw", "processed", "latest", "snapshot"}:
+            return snapshot_getter(source)
         metadata = {}
         metadata_getter = getattr(instance, "get_frame_metadata", None)
         if callable(metadata_getter):
