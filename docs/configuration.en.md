@@ -28,6 +28,8 @@ Runtime state is stored separately. The active electrode matrix is persisted in 
 
 `DMLite` and `BOXMini` are hardware platforms from [Acxel](https://www.acxel.com/). This repository contains Python adapters and shared control logic around supported hardware; vendor hardware and native runtime files are not part of the library.
 
+The public `front_panel.bitmap_dll_path` and `front_panel.asset_library_path` values are `null`. Set the paths to your separately installed runtime and animation library in `local_config.json`, or use `DROPLOGIC_EQ2008_DLL` and `DROPLOGIC_FRONT_PANEL_ASSET_LIBRARY`. The public configuration does not depend on a local SDK probe directory.
+
 ## Should It Be In The Repository?
 
 Yes. The base `config.json` is part of the public repository because it is the default schema and starting point for the library.

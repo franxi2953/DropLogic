@@ -1,0 +1,9 @@
+include LICENSE README.md THIRD_PARTY_NOTICES.md config.json config.example.toml
+recursive-exclude droplogic/vendors_bin *
+recursive-exclude droplogic/hardware/modules/camera/versions/mvs_camera *
+recursive-exclude droplogic/hardware/modules/electrode_matrix/versions/sdk *
+global-exclude __pycache__ *.py[cod] .DS_Store ._* *.log *.tmp *.temp *.bak *.bak-* *.orig *.rej *~
+global-exclude .env .env.* *.pem *.key *.p12 *.pfx id_rsa* id_ed25519*
+global-exclude credentials*.json secrets*.json secrets*.toml local_config*.json config.local.json calibration_data.json
+global-exclude *.runtime-state.json *.experiment.json.gz *.previous
+global-exclude *.dll *.so *.dylib *.exe

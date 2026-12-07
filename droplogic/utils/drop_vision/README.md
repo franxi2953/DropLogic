@@ -10,16 +10,17 @@ This module enables real-time droplet detection from microscopy images, providin
 
 ```
 droplogic/utils/drop_vision/
-├── __init__.py           # Module interface and exports
-├── droplet_detector.py   # Main detection class and functionality
-├── test_detector.py      # Testing and validation scripts
+├── __init__.py                  # Module interface and exports
+├── droplet_detector.py          # Droplet detection
+├── condensate_detector.py       # Condensate detection
+├── test_detector.py             # Manual droplet detection diagnostic
+├── test_condensate_detector.py  # Manual condensate detection diagnostic
 ├── models/
-│   ├── best.pt          # Your trained YOLO11 model (place here)
-│   └── README.md        # Model setup instructions
-├── test_images/
-│   ├── test.jpg         # Test image for validation
-│   └── README.md        # Test image setup instructions
-└── README.md            # This documentation
+│   ├── droplets.pt              # Bundled droplet model
+│   ├── condensates.pt           # Bundled condensate model
+│   └── README.md                # Model usage instructions
+├── test_images/                 # Optional local images (not versioned)
+└── README.md
 ```
 
 ## Key Components
@@ -32,7 +33,7 @@ The main interface for droplet detection operations:
 from droplogic.utils.drop_vision import DropletDetector
 
 # Initialize detector with your trained model
-# Uses models/best.pt by default if no path specified
+# Uses models/droplets.pt by default if no path specified
 detector = DropletDetector(
     confidence_threshold=0.25,
     image_size=640
@@ -71,7 +72,7 @@ from droplogic.utils.drop_vision import detect_droplets
 frame = cv2.imread("microscopy_image.jpg")
 
 # Detect droplets (one-time detection)
-# Uses models/best.pt by default
+# Uses models/droplets.pt by default
 result = detect_droplets(
     frame=frame,
     confidence_threshold=0.25
@@ -96,7 +97,7 @@ for i, (bbox, conf) in enumerate(zip(result.bounding_boxes, result.confidences))
 from droplogic.utils.drop_vision import DropletDetector
 
 # Create detector instance (loads model once)
-# Uses models/best.pt by default
+# Uses models/droplets.pt by default
 detector = DropletDetector()
 
 # Use for multiple frames
@@ -111,7 +112,7 @@ for frame in video_frames:
 from droplogic.utils.visualizer import StreamerVisualizer
 from droplogic.utils.drop_vision import DropletDetector
 
-# Create detector (uses default models/best.pt)
+# Create detector (uses default models/droplets.pt)
 detector = DropletDetector()
 
 def frame_processor_with_detection(frame):
@@ -131,7 +132,7 @@ visualizer.start()
 
 ### DropletDetector Parameters
 
-- `model_path`: Path to the trained YOLO11 model file (.pt). Defaults to `models/best.pt` in the drop_vision directory.
+- `model_path`: Path to the trained YOLO11 model file (.pt). Defaults to `models/droplets.pt` in the drop_vision directory.
 - `confidence_threshold`: Minimum confidence score for detections (default: 0.25)
 - `image_size`: Input image size for the model (default: 640)
 
@@ -155,7 +156,7 @@ pip install -e .
 
 ### 2. Model Setup
 - **Model Format**: PyTorch (.pt) file from YOLO11 training
-- **Model Location**: Place your `best.pt` file in the `models/` subdirectory
+- **Model Location**: Place your `droplets.pt` file in the `models/` subdirectory
 - **Training**: See `YOLO_Training/droplet_training_guide.md` for training instructions
 
 ### 3. Test Data (Optional)
@@ -171,7 +172,7 @@ pip install -e .
 from droplogic.utils.advanced_drop import plan_multi_droplet_movement
 from droplogic.utils.drop_vision import DropletDetector
 
-# Detect current droplet positions (uses default models/best.pt)
+# Detect current droplet positions (uses default models/droplets.pt)
 detector = DropletDetector()
 result = detector.detect(current_frame)
 
@@ -223,7 +224,7 @@ from droplogic.utils.drop_vision.test_detector import test_detection_parameters
 
 # Test with different parameters
 test_detection_parameters(
-    model_path=Path("best.pt"),
+    model_path=Path("droplets.pt"),
     test_image_path=Path("test_image.jpg")
 )
 ```

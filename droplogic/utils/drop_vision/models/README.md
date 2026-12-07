@@ -1,42 +1,20 @@
-# Models Directory
+# Vision models
 
-This directory should contain the trained YOLO11 model file for droplet detection.
+This directory contains the models used by the vision modules:
 
-## Required Files
+- `droplets.pt`: default YOLO11 model for `DropletDetector` and the droplet stage of `CondensateDetector`.
+- `condensates.pt`: default YOLO11 model for condensate detection in `CondensateDetector`.
 
-- `best.pt` - Your trained YOLO11 model file (.pt format)
+Both checkpoints record AGPL-3.0 in their metadata. See [Ultralytics licensing](https://www.ultralytics.com/license) and the repository's `THIRD_PARTY_NOTICES.md`; DropLogic's MIT license does not replace the model terms.
 
-## How to Obtain the Model
+Keep these filenames when replacing the bundled models. To use models stored elsewhere, pass `model_path` to `DropletDetector`, or `droplet_model_path` and `condensate_model_path` to `CondensateDetector`.
 
-### Option 1: Train Your Own Model
-Follow the training guide in `YOLO_Training/droplet_training_guide.md` to train a custom model for your specific droplet detection needs.
+Models must be compatible with the installed `ultralytics` version and the detector's expected classes and task. The detectors use an input size of 640 by default; configure `image_size` for your model as needed.
 
-### Option 2: Use Pre-trained Model
-If you have a pre-trained model, copy it here and rename it to `best.pt`.
-
-### Option 3: Download from Repository
-If a pre-trained model is available in your project repository, download and place it here.
-
-## Model Requirements
-
-- **Format**: PyTorch (.pt) file from YOLO11 training
-- **Classes**: Should include at least 'droplet' class
-- **Input Size**: Trained on 640x640 or 1280x1280 images
-- **Framework**: Compatible with ultralytics YOLO library
-
-## Testing the Model
-
-Once you have placed `best.pt` here, you can test it using:
+To try the droplet detector, supply a local microscopy image at `droplogic/utils/drop_vision/test_images/test.jpg` and run this command from the repository root:
 
 ```bash
-cd DropLogic library
 python -m droplogic.utils.drop_vision.test_detector
 ```
 
-## Troubleshooting
-
-If the model fails to load:
-1. Ensure the file is named exactly `best.pt`
-2. Verify it's a valid YOLO11 PyTorch model
-3. Check that `ultralytics` package is installed
-4. Ensure the model was trained with compatible YOLO version
+Test images and generated detection output are local files excluded from Git. If loading fails, check that the selected model exists and that `ultralytics` and its PyTorch dependencies are installed.

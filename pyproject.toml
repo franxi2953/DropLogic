@@ -39,7 +39,7 @@ dependencies = [
     "pillow",
     "crcmod",
     "pyusb",
-    "pywin32",
+    "pywin32; sys_platform == 'win32'",
 ]
 
 [project.scripts]
@@ -50,20 +50,48 @@ droplogic-calibrate-stage = "droplogic.calibration_tool:main"
 
 [project.optional-dependencies]
 agent = [
-    "mcp>=1.8",
+    "mcp>=1.8,<2",
 ]
 ocr = [
     "easyocr",
 ]
 
+[tool.setuptools]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["droplogic*"]
+exclude = [
+    "droplogic.vendors_bin*",
+    "droplogic.hardware.modules.camera.versions.mvs_camera*",
+    "droplogic.hardware.modules.electrode_matrix.versions.sdk*",
+]
 
 [tool.setuptools.package-data]
 droplogic = [
-    "vendors_bin/**/*",
     "utils/drop_vision/models/*.pt",
     "mcp/context/*",
     "mcp/context/**/*",
 ]
+
+[tool.setuptools.exclude-package-data]
+"*" = [
+    ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx",
+    "id_rsa*", "id_ed25519*", "credentials*.json", "secrets*.json", "secrets*.toml",
+    "local_config*.json", "config.local.json", "calibration_data.json",
+    "*.runtime-state.json", "*.experiment.json.gz", "*.previous",
+    "*.dll", "*.so", "*.dylib", "*.exe",
+    "*.pyc", "*.pyo", "*.log", "*.tmp", "*.temp", "*.bak", "*.bak-*", "*.orig", "*.rej", "*~", "._*",
+    "*/.env", "*/.env.*", "*/*.pem", "*/*.key",
+    "*/*.p12", "*/*.pfx", "*/id_rsa*", "*/id_ed25519*",
+    "*/credentials*.json", "*/secrets*.json", "*/secrets*.toml", "*/local_config*.json",
+    "*/config.local.json", "*/calibration_data.json", "*/*.runtime-state.json", "*/*.experiment.json.gz",
+    "*/*.previous", "*/*.dll", "*/*.so", "*/*.dylib",
+    "*/*.exe", "*/*.pyc", "*/*.pyo", "*/*.log",
+    "*/*.tmp", "*/*.temp", "*/*.bak", "*/*.bak-*",
+    "*/*.orig", "*/*.rej", "*/*~", "*/._*",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

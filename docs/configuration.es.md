@@ -28,6 +28,8 @@ El estado runtime se guarda aparte. La matriz activa de electrodos se persiste e
 
 `DMLite` y `BOXMini` son plataformas hardware de [Acxel](https://www.acxel.com/). Este repositorio contiene adaptadores Python y logica de control compartida alrededor de hardware compatible; el hardware del proveedor y los archivos nativos de runtime no forman parte de la libreria.
 
+Los valores publicos `front_panel.bitmap_dll_path` y `front_panel.asset_library_path` son `null`. Configura las rutas del runtime y de la biblioteca de animaciones instalados por separado en `local_config.json`, o usa `DROPLOGIC_EQ2008_DLL` y `DROPLOGIC_FRONT_PANEL_ASSET_LIBRARY`. La configuracion publica no depende de una carpeta local de pruebas del SDK.
+
 ## Se Sube Al Repositorio?
 
 Si. El `config.json` base forma parte del repositorio publico porque define el esquema por defecto y sirve como punto de partida.

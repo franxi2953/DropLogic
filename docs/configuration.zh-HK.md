@@ -26,6 +26,8 @@ system = DMLite(config_file="local_config.json")
 
 `DMLite` 同 `BOXMini` 係 [Acxel](https://www.acxel.com/) 嘅硬件平台。本倉庫包含圍繞受支援硬件嘅 Python 適配器同共享控制邏輯；供應商硬件同原生 runtime 檔案唔屬於本函式庫。
 
+公開設定入面嘅 `front_panel.bitmap_dll_path` 同 `front_panel.asset_library_path` 都係 `null`。請喺 `local_config.json` 設定另外安裝嘅 runtime 同動畫庫路徑，或者用環境變數 `DROPLOGIC_EQ2008_DLL` 同 `DROPLOGIC_FRONT_PANEL_ASSET_LIBRARY`。公開設定唔依賴本機 SDK 測試目錄。
+
 ## 應唔應該提交到倉庫？
 
 應該。基礎 `config.json` 係公開倉庫嘅一部分，因為佢定義預設 schema，亦係函式庫嘅起點。

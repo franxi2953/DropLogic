@@ -92,4 +92,4 @@ See the installation guide in the documentation for the full runtime layout and 
 
 ## License
 
-DropLogic is released under the [MIT License](LICENSE).
+DropLogic source code is released under the [MIT License](LICENSE). Bundled vision models and laboratory logos retain their own terms; see [Third-party notices](THIRD_PARTY_NOTICES.md).

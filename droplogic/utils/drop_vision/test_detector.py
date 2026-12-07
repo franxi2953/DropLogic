@@ -138,7 +138,7 @@ def test_simple_detection(model_path: Path, test_image_path: Path):
 
 if __name__ == "__main__":
     # Default paths - adjust these to match your setup
-    default_model_path = Path(__file__).parent / "models" / "best.pt"
+    default_model_path = Path(__file__).parent / "models" / "droplets.pt"
     default_test_image = Path(__file__).parent / "test_images" / "test.jpg"
 
     print("Droplet Detector Test Script")
@@ -148,7 +148,7 @@ if __name__ == "__main__":
     if not default_model_path.exists():
         print(f"\n❌ Model file not found: {default_model_path}")
         print("\nTo run tests, you need to:")
-        print("1. Train a YOLO model following YOLO_Training/droplet_training_guide.md")
+        print("1. Provide a compatible trained YOLO11 droplet model")
         print("2. Or obtain a pre-trained model and place it at the above path")
         print("3. Ensure ultralytics is installed: pip install ultralytics")
         exit(1)

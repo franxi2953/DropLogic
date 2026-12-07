@@ -7,7 +7,7 @@ def __getattr__(name):
         return DropSystem
     raise AttributeError(name)
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
 
 # Define what gets imported when using `from droplogic import *`
 __all__ = [

@@ -46,7 +46,7 @@ class DropletDetector:
 
         Args:
             model_path: Path to the trained YOLO11 model file (.pt).
-                        Defaults to models/best.pt in the drop_vision directory.
+                        Defaults to models/droplets.pt in the drop_vision directory.
             confidence_threshold: Minimum confidence score for detections
             image_size: Input image size for the model
         """
@@ -271,7 +271,7 @@ def detect_droplets(frame: np.ndarray,
     
     Args:
         frame: Input image as numpy array
-        model_path: Path to YOLO11 model file. Defaults to models/best.pt in drop_vision directory.
+        model_path: Path to YOLO11 model file. Defaults to models/droplets.pt in drop_vision directory.
         confidence_threshold: Minimum confidence for detections
         image_size: Input size for the model
         return_annotated: Whether to return annotated frame
